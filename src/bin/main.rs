@@ -128,11 +128,37 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
-/// Wake up periodically to refresh the public IP report. Set to 24 hours.
-const WAKE_INTERVAL: HalDuration = HalDuration::from_secs(24 * 60 * 60);
+/// Wake up every hour to check whether the public IP changed.
+const WAKE_INTERVAL: HalDuration = HalDuration::from_secs(60 * 60);
 
-/// Power-on report: fetch the public IP and send it to Telegram, retrying
-/// until both steps succeed, then enter deep sleep.
+/// Last public IP reported to Telegram. Lives in RTC fast memory so it survives
+/// deep sleep; it is zeroed on a cold boot.
+const SAVED_IP_LEN: usize = 64;
+#[esp_hal::ram(unstable(rtc_fast, persistent))]
+static mut SAVED_PUBLIC_IP: [u8; SAVED_IP_LEN] = [0; SAVED_IP_LEN];
+
+/// Copies the persisted IP into `buf`; returns `None` on a cold boot (empty).
+fn load_saved_ip(buf: &mut [u8; SAVED_IP_LEN]) -> Option<&str> {
+    let src = unsafe { &*core::ptr::addr_of!(SAVED_PUBLIC_IP) };
+    buf.copy_from_slice(src);
+    let len = buf.iter().position(|&b| b == 0)?;
+    core::str::from_utf8(&buf[..len]).ok()
+}
+
+fn save_ip(ip: &str) {
+    let bytes = ip.as_bytes();
+    if bytes.len() >= SAVED_IP_LEN {
+        error!("IP address too long to persist; not saving");
+        return;
+    }
+    let mut buf = [0u8; SAVED_IP_LEN];
+    buf[..bytes.len()].copy_from_slice(bytes);
+    unsafe {
+        (core::ptr::addr_of_mut!(SAVED_PUBLIC_IP) as *mut [u8; SAVED_IP_LEN]).write(buf);
+    }
+}
+
+/// Report the public IP on boot or when it changes, then enter deep sleep.
 #[embassy_executor::task]
 async fn report_ip(
     stack: embassy_net::Stack<'static>,
@@ -141,29 +167,53 @@ async fn report_ip(
     let telegram = mk_static!(TelegramClient, TelegramClient::new(stack));
     let ip_tcp_state = mk_static!(IpPublicTcpState, IpPublicTcpState::new());
 
-    let mut attempt = 0u32;
     loop {
-        attempt += 1;
-        info!("Fetching public IP (attempt {attempt})...");
-
-        match public_ip::fetch(stack, ip_tcp_state).await {
-            Ok(ip) => {
-                info!("Public IP: {ip}");
-                let message = format!("ESP32 powered on. Public IP: {ip}");
-                match telegram.send_message(&message).await {
-                    Ok(()) => {
-                        info!("Public IP reported to Telegram; entering deep sleep");
-                        lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
-                        lpwr.sleep_deep(RtcSleepConfig::deep());
+        // Fetch the current public IP, retrying until the lookup succeeds.
+        let ip = {
+            let mut attempt = 0u32;
+            loop {
+                attempt += 1;
+                info!("Fetching public IP (attempt {attempt})...");
+                match public_ip::fetch(stack, ip_tcp_state).await {
+                    Ok(ip) => {
+                        info!("Public IP: {ip}");
+                        break ip;
                     }
-                    Err(e) => error!("Failed to send Telegram message: {e:?}"),
+                    Err(e) => error!("Failed to fetch public IP: {e:?}"),
                 }
+                Timer::after(Duration::from_secs(10)).await;
             }
-            Err(e) => error!("Failed to fetch public IP: {e:?}"),
+        };
+
+        let mut saved_buf = [0u8; SAVED_IP_LEN];
+        let previous = load_saved_ip(&mut saved_buf);
+
+        if previous == Some(ip.as_str()) {
+            info!("Public IP unchanged ({ip}); skipping Telegram");
+            break;
         }
 
-        Timer::after(Duration::from_secs(10)).await;
+        let message = match previous {
+            Some(old) => format!("ESP32 public IP changed: {old} -> {ip}"),
+            None => format!("ESP32 powered on. Public IP: {ip}"),
+        };
+
+        match telegram.send_message(&message).await {
+            Ok(()) => {
+                save_ip(&ip);
+                info!("Public IP reported to Telegram");
+                break;
+            }
+            Err(e) => {
+                error!("Failed to send Telegram message: {e:?}");
+                Timer::after(Duration::from_secs(10)).await;
+            }
+        }
     }
+
+    info!("Entering deep sleep for 1 hour");
+    lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
+    lpwr.sleep_deep(RtcSleepConfig::deep());
 }
 
 #[embassy_executor::task]

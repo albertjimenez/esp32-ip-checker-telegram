@@ -21,7 +21,11 @@ use esp_radio::wifi::{
     sta::StationConfig,
 };
 use log::{error, info};
-use telegram_esp32::{config, mk_static, public_ip, telegram::TelegramClient};
+use telegram_esp32::{
+    config, mk_static,
+    public_ip::{self, TcpState as IpPublicTcpState},
+    telegram::TelegramClient,
+};
 
 #[panic_handler]
 fn panic(panic_info: &core::panic::PanicInfo) -> ! {
@@ -97,23 +101,36 @@ async fn main(spawner: Spawner) -> ! {
         info!("Got local IP: {}", v4.address);
     }
 
-    let telegram = mk_static!(TelegramClient, TelegramClient::new(stack));
+    // Run the TLS-heavy report in its own task so its large future lives in
+    // task storage instead of on the main task's 8 KiB stack.
+    spawner.spawn(report_ip(stack).unwrap());
 
-    // Power-on report: fetch the public IP and send it to Telegram, retrying
-    // until both steps succeed.
+    // Nothing else to do; keep the executor and network tasks alive.
+    loop {
+        Timer::after(Duration::from_secs(3600)).await;
+    }
+}
+
+/// Power-on report: fetch the public IP and send it to Telegram, retrying
+/// until both steps succeed.
+#[embassy_executor::task]
+async fn report_ip(stack: embassy_net::Stack<'static>) {
+    let telegram = mk_static!(TelegramClient, TelegramClient::new(stack));
+    let ip_tcp_state = mk_static!(IpPublicTcpState, IpPublicTcpState::new());
+
     let mut attempt = 0u32;
     loop {
         attempt += 1;
         info!("Fetching public IP (attempt {attempt})...");
 
-        match public_ip::fetch(stack).await {
+        match public_ip::fetch(stack, ip_tcp_state).await {
             Ok(ip) => {
                 info!("Public IP: {ip}");
                 let message = format!("ESP32 powered on. Public IP: {ip}");
                 match telegram.send_message(&message).await {
                     Ok(()) => {
                         info!("Public IP reported to Telegram");
-                        break;
+                        return;
                     }
                     Err(e) => error!("Failed to send Telegram message: {e:?}"),
                 }
@@ -122,11 +139,6 @@ async fn main(spawner: Spawner) -> ! {
         }
 
         Timer::after(Duration::from_secs(10)).await;
-    }
-
-    // Nothing else to do; keep the executor and network tasks alive.
-    loop {
-        Timer::after(Duration::from_secs(3600)).await;
     }
 }
 

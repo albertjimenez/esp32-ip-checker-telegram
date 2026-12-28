@@ -48,3 +48,5 @@ If flashing fails, put the board in bootloader mode and check the serial port
 - `src/public_ip.rs` – public IP lookup via `api.ipify.org`.
 - `src/config.rs` – compile-time credentials from environment variables.
 - `certs/root.der` – GoDaddy Root CA G2 (DER), used to verify `api.telegram.org`.
+- `vendor/reqwless` – reqwless pinned copy with the embedded-tls certificate
+  buffer raised to 8 KiB (Telegram's certificate chain is larger than 4 KiB).

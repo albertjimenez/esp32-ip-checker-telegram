@@ -12,13 +12,11 @@ use reqwless::{
     request::{Method, RequestBuilder},
 };
 
-use crate::mk_static;
-
 /// Plain-HTTP endpoint that echoes the caller's public IP as text.
 const IP_URL: &str = "http://api.ipify.org";
 const IP_HOST: &str = "api.ipify.org";
 
-type TcpState = TcpClientState<1, 1500, 1500>;
+pub type TcpState = TcpClientState<1, 1500, 1500>;
 
 #[derive(Debug)]
 pub enum PublicIpError {
@@ -29,14 +27,19 @@ pub enum PublicIpError {
 }
 
 /// Perform an HTTP GET to `api.ipify.org` and return the trimmed IP string.
-pub async fn fetch(stack: Stack<'static>) -> Result<String, PublicIpError> {
-    with_timeout(Duration::from_secs(15), fetch_inner(stack))
+pub async fn fetch(
+    stack: Stack<'static>,
+    tcp_state: &'static TcpState,
+) -> Result<String, PublicIpError> {
+    with_timeout(Duration::from_secs(15), fetch_inner(stack, tcp_state))
         .await
         .map_err(|_| PublicIpError::Timeout)?
 }
 
-async fn fetch_inner(stack: Stack<'static>) -> Result<String, PublicIpError> {
-    let tcp_state = mk_static!(TcpState, TcpState::new());
+async fn fetch_inner(
+    stack: Stack<'static>,
+    tcp_state: &'static TcpState,
+) -> Result<String, PublicIpError> {
     let tcp_client = TcpClient::new(stack, tcp_state);
     let dns_socket = DnsSocket::new(stack);
     let mut client = HttpClient::new(&tcp_client, &dns_socket);

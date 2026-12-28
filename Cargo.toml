@@ -64,7 +64,10 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
   "socket-udp",
 ] }
 # TLS + HTTP client for the Telegram Bot API and public-IP lookup.
-reqwless = { git = "https://github.com/drogue-iot/reqwless", rev = "b761705cc654e6f31bc064183e219aa09b33968a", default-features = false, features = [
+# Vendored from reqwless rev b761705cc654e6f31bc064183e219aa09b33968a with the
+# embedded-tls certificate buffer raised from 4 KiB to 8 KiB (Telegram's chain
+# is larger than 4 KiB).
+reqwless = { path = "vendor/reqwless", default-features = false, features = [
   "embedded-tls",
   "log",
   "rsa",

@@ -15,7 +15,19 @@ use alloc::format;
 use embassy_executor::Spawner;
 use embassy_net::{Runner, StackResources};
 use embassy_time::{Duration, Timer};
-use esp_hal::{clock::CpuClock, rng::Rng, timer::timg::TimerGroup};
+use esp_hal::{
+    clock::CpuClock,
+    rng::Rng,
+    rtc_cntl::{
+        SocResetReason,
+        reset_reason,
+        sleep::{LowPower, RtcSleepConfig},
+        wakeup_cause,
+    },
+    system::Cpu,
+    time::{Duration as HalDuration, Instant as HalInstant},
+    timer::timg::TimerGroup,
+};
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config, ControllerConfig, Interface, WifiController,
     sta::StationConfig,
@@ -62,6 +74,11 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(timg0.timer0);
 
     info!("Embassy initialized!");
+    let reset = reset_reason(Cpu::ProCpu).unwrap_or(SocResetReason::ChipPowerOn);
+    info!("Reset reason: {reset:?}, wakeup cause: {:?}", wakeup_cause());
+
+    // Needed later to put the chip into deep sleep after reporting.
+    let lpwr = mk_static!(LowPower<'static>, LowPower::new(peripherals.LPWR));
 
     let station_config = Config::Station(
         StationConfig::default()
@@ -103,7 +120,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // Run the TLS-heavy report in its own task so its large future lives in
     // task storage instead of on the main task's 8 KiB stack.
-    spawner.spawn(report_ip(stack).unwrap());
+    spawner.spawn(report_ip(stack, lpwr).unwrap());
 
     // Nothing else to do; keep the executor and network tasks alive.
     loop {
@@ -111,10 +128,16 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
+/// Wake up periodically to refresh the public IP report. Set to 24 hours.
+const WAKE_INTERVAL: HalDuration = HalDuration::from_secs(24 * 60 * 60);
+
 /// Power-on report: fetch the public IP and send it to Telegram, retrying
-/// until both steps succeed.
+/// until both steps succeed, then enter deep sleep.
 #[embassy_executor::task]
-async fn report_ip(stack: embassy_net::Stack<'static>) {
+async fn report_ip(
+    stack: embassy_net::Stack<'static>,
+    lpwr: &'static mut LowPower<'static>,
+) {
     let telegram = mk_static!(TelegramClient, TelegramClient::new(stack));
     let ip_tcp_state = mk_static!(IpPublicTcpState, IpPublicTcpState::new());
 
@@ -129,8 +152,9 @@ async fn report_ip(stack: embassy_net::Stack<'static>) {
                 let message = format!("ESP32 powered on. Public IP: {ip}");
                 match telegram.send_message(&message).await {
                     Ok(()) => {
-                        info!("Public IP reported to Telegram");
-                        return;
+                        info!("Public IP reported to Telegram; entering deep sleep");
+                        lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
+                        lpwr.sleep_deep(RtcSleepConfig::deep());
                     }
                     Err(e) => error!("Failed to send Telegram message: {e:?}"),
                 }

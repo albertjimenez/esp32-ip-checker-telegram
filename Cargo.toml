@@ -34,10 +34,7 @@ embassy-net = { version = "0.9.1", features = [
   "log",
   "medium-ethernet",
   "tcp",
-  "udp",
 ] }
-embedded-io = "0.7.1"
-embedded-io-async = "0.7.0"
 esp-alloc = { version = "0.12.0", features = ["esp32"] }
 esp-log = { version = "0.1.0", features = ["esp32", "log-04"] }
 # for more networking protocol support see https://crates.io/crates/edge-net
@@ -49,19 +46,6 @@ esp-radio = { version = "1.0.0-rc.0", features = [
   "log-04",
   "unstable",
   "wifi",
-] }
-smoltcp = { version = "0.14.0", default-features = false, features = [
-  "log",
-  "medium-ethernet",
-  "multicast",
-  "proto-dhcpv4",
-  "proto-dns",
-  "proto-ipv4",
-  "socket-dns",
-  "socket-icmp",
-  "socket-raw",
-  "socket-tcp",
-  "socket-udp",
 ] }
 # TLS + HTTP client for the Telegram Bot API and public-IP lookup.
 # Vendored from reqwless rev b761705cc654e6f31bc064183e219aa09b33968a with the

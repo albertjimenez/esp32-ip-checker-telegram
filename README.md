@@ -10,7 +10,9 @@ IP address, and sends it to a Telegram chat/channel.
 3. Sends `ESP32 powered on. Public IP: <ip>` to Telegram via the Bot API over
    HTTPS (TLS 1.3, verified against the GoDaddy G2 root CA in `certs/root.der`).
 4. If either network step fails, it retries every 10 seconds until the message
-   has been delivered, then idles.
+   has been delivered.
+5. Enters deep sleep with a 24-hour RTC timer wakeup (`WAKE_INTERVAL` in
+   `src/bin/main.rs`), so it reports again after waking and on every power-on.
 
 ## Configuration
 

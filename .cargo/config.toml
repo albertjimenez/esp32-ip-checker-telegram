@@ -21,7 +21,9 @@ WIFI_SSID = { value = "YOUR_WIFI_SSID", force = false }
 WIFI_PASSWORD = { value = "YOUR_WIFI_PASSWORD", force = false }
 TELEGRAM_BOT_TOKEN = { value = "YOUR_BOT_TOKEN", force = false }
 TELEGRAM_CHAT_ID = { value = "YOUR_CHAT_ID", force = false }
+# Set to false to skip microSD access entirely (RTC memory is still used).
+SD_CARD_ENABLED = { value = "true", force = false }
 # File on the microSD card (FAT 8.3 name) that stores the last reported IP.
 SD_IP_FILE = { value = "PUBLICIP.TXT", force = false }
 # Deep-sleep interval between public IP checks, in seconds.
-WAKE_INTERVAL_SECS = { value = "3600", force = false }
+WAKE_INTERVAL_SECS = { value = "30", force = false }

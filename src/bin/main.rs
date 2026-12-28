@@ -242,18 +242,23 @@ async fn report_ip(
     let mut telegram = TelegramClient::new(stack);
     let ip_tcp_state = IP_TCP_STATE.take();
 
-    // Initialize the microSD card once for this boot. If it is missing or
-    // fails, fall back to the RTC-persisted IP and keep reporting normally.
-    let mut sd_card = match SdHostController::new(sdhost, SdConfig::default()) {
-        Ok(controller) => {
-            let controller: &'static SdHostController<'static> =
-                &*mk_static!(SdHostController<'static>, controller);
-            sd_ip::open_card(controller, sd_clk, sd_cmd, sd_data0).await
+    // The microSD card is optional. Skip it entirely when disabled at build
+    // time, and if it is missing or fails, fall back to the RTC-persisted IP.
+    let mut sd_card = if config::SD_CARD_ENABLED {
+        match SdHostController::new(sdhost, SdConfig::default()) {
+            Ok(controller) => {
+                let controller: &'static SdHostController<'static> =
+                    &*mk_static!(SdHostController<'static>, controller);
+                sd_ip::open_card(controller, sd_clk, sd_cmd, sd_data0).await
+            }
+            Err(e) => {
+                error!("Failed to initialize SDMMC controller: {e:?}");
+                None
+            }
         }
-        Err(e) => {
-            error!("Failed to initialize SDMMC controller: {e:?}");
-            None
-        }
+    } else {
+        info!("microSD support disabled; using RTC memory only");
+        None
     };
 
     // The card is the source of truth across power cycles; RTC memory is the

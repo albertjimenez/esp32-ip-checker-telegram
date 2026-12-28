@@ -36,8 +36,10 @@ the Freenove ESP32-WROVER microSD wiring: GPIO14 (CLK), GPIO15 (CMD),
 GPIO2 (DATA0). The card must be FAT12/FAT16/FAT32 formatted. Only one small
 text file, named by `SD_IP_FILE`, is read and written; it contains just the
 IP address. The firmware is built without long-filename support, so keep the
-name to a FAT 8.3 filename (for example `PUBLICIP.TXT`). If the card or file
-cannot be read, the firmware falls back to RTC memory and keeps working.
+name to a FAT 8.3 filename (for example `PUBLICIP.TXT`). The microSD card is
+entirely optional: set `SD_CARD_ENABLED=false` to skip SD access, or simply
+leave the slot empty — if the card or file cannot be read, the firmware falls
+back to RTC memory and keeps working.
 
 ## Configuration
 
@@ -54,14 +56,18 @@ export WIFI_SSID="your-wifi"
 export WIFI_PASSWORD="your-password"
 export TELEGRAM_BOT_TOKEN="123456:ABC..."
 export TELEGRAM_CHAT_ID="123456789"
+export SD_CARD_ENABLED="false"     # optional, skip microSD entirely
 export SD_IP_FILE="PUBLICIP.TXT"   # optional, FAT 8.3 name
 export WAKE_INTERVAL_SECS="3600"   # optional, deep-sleep interval in seconds
 ```
 
 These are compiled into the firmware via `env!` in `src/config.rs`.
-`SD_IP_FILE` defaults to `PUBLICIP.TXT` and `WAKE_INTERVAL_SECS` defaults to
-`3600` in `.cargo/config.toml`. For a quick test, build with a short interval,
-e.g. `WAKE_INTERVAL_SECS=60 cargo run --release`.
+`SD_CARD_ENABLED` defaults to `true` (missing/failed cards are ignored and the
+firmware falls back to RTC memory), `SD_IP_FILE` defaults to `PUBLICIP.TXT`,
+and `WAKE_INTERVAL_SECS` defaults to `3600` in `.cargo/config.toml`. Build
+without a card using `SD_CARD_ENABLED=false cargo run --release`, or for a
+quick test build with a short interval, e.g.
+`WAKE_INTERVAL_SECS=60 cargo run --release`.
 
 ## Build and flash
 

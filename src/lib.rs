@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod config;
 pub mod public_ip;
+pub mod sd_ip;
 pub mod telegram;
 
 /// Allocate a value in a static cell. Infallible as long as each call site is

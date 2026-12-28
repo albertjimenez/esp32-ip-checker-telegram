@@ -139,10 +139,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-device-adapters"
+version = "0.2.0"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=518528cc111fcf65c48abbdeb80735a38eada112#518528cc111fcf65c48abbdeb80735a38eada112"
+dependencies = [
+ "aligned",
+ "block-device-driver",
+ "embedded-io-async 0.7.0",
+]
+
+[[package]]
 name = "block-device-driver"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44c051592f59fe68053524b4c4935249b806f72c1f544cfb7abe4f57c3be258e"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=518528cc111fcf65c48abbdeb80735a38eada112#518528cc111fcf65c48abbdeb80735a38eada112"
 dependencies = [
  "aligned",
 ]
@@ -723,6 +732,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-fatfs"
+version = "0.1.0"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=518528cc111fcf65c48abbdeb80735a38eada112#518528cc111fcf65c48abbdeb80735a38eada112"
+dependencies = [
+ "bitflags",
+ "embedded-io-async 0.7.0",
+]
+
+[[package]]
 name = "embedded-hal"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -794,6 +812,15 @@ checksum = "eb5a1bd585135d302f8f6d7de329310938093da6271b37a6c94b8798795c0c6d"
 dependencies = [
  "embedded-io-async 0.7.0",
  "embedded-nal",
+]
+
+[[package]]
+name = "embedded-partitions"
+version = "0.1.0"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=518528cc111fcf65c48abbdeb80735a38eada112#518528cc111fcf65c48abbdeb80735a38eada112"
+dependencies = [
+ "block-device-adapters",
+ "embedded-io-async 0.7.0",
 ]
 
 [[package]]
@@ -2402,10 +2429,14 @@ dependencies = [
 name = "telegram-esp32"
 version = "0.1.0"
 dependencies = [
+ "block-device-adapters",
  "critical-section",
  "embassy-executor",
  "embassy-net",
  "embassy-time",
+ "embedded-fatfs",
+ "embedded-io-async 0.7.0",
+ "embedded-partitions",
  "esp-alloc",
  "esp-bootloader-esp-idf",
  "esp-hal",
@@ -2415,6 +2446,7 @@ dependencies = [
  "log",
  "portable-atomic",
  "reqwless",
+ "sdio",
  "static_cell",
 ]
 

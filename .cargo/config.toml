@@ -21,3 +21,5 @@ WIFI_SSID = { value = "YOUR_WIFI_SSID", force = false }
 WIFI_PASSWORD = { value = "YOUR_WIFI_PASSWORD", force = false }
 TELEGRAM_BOT_TOKEN = { value = "YOUR_BOT_TOKEN", force = false }
 TELEGRAM_CHAT_ID = { value = "YOUR_CHAT_ID", force = false }
+# File on the microSD card (FAT 8.3 name) that stores the last reported IP.
+SD_IP_FILE = { value = "PUBLICIP.TXT", force = false }

@@ -17,12 +17,14 @@ use embassy_net::{Runner, StackResources};
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::{
     clock::CpuClock,
+    peripherals::{GPIO2, GPIO14, GPIO15, SDHOST},
     rng::Rng,
     rtc_cntl::{
         SocResetReason, reset_reason,
         sleep::{LowPower, RtcSleepConfig},
         wakeup_cause,
     },
+    sdmmc::{Config as SdConfig, SdHostController},
     system::{Cpu, software_reset},
     time::{Duration as HalDuration, Instant as HalInstant},
     timer::timg::TimerGroup,
@@ -31,12 +33,13 @@ use esp_radio::wifi::{
     AuthenticationMethodConfig, Config, ControllerConfig, Interface, WifiController,
     sta::StationConfig,
 };
-use log::{error, info};
+use log::{error, info, warn};
 use portable_atomic::{AtomicU8, Ordering};
 use static_cell::ConstStaticCell;
 use telegram_esp32::{
     config, mk_static,
     public_ip::{self, TcpState as IpPublicTcpState},
+    sd_ip,
     telegram::TelegramClient,
 };
 
@@ -141,7 +144,17 @@ async fn main(spawner: Spawner) -> ! {
 
     // Run the TLS-heavy report in its own task so its large future lives in
     // task storage instead of on the main task's 8 KiB stack.
-    spawner.spawn(report_ip(stack, lpwr).unwrap());
+    spawner.spawn(
+        report_ip(
+            stack,
+            lpwr,
+            peripherals.SDHOST,
+            peripherals.GPIO14,
+            peripherals.GPIO15,
+            peripherals.GPIO2,
+        )
+        .unwrap(),
+    );
 
     // Nothing else to do; keep the executor and network tasks alive.
     loop {
@@ -187,15 +200,62 @@ const MAX_NETWORK_ATTEMPTS: u32 = 5;
 static IP_TCP_STATE: ConstStaticCell<IpPublicTcpState> =
     ConstStaticCell::new(IpPublicTcpState::new());
 
+/// Persist the IP to the microSD card if the card was initialized. Failures
+/// are logged but do not prevent RTC persistence or deep sleep.
+async fn save_ip_to_sd(sd_card: &mut Option<sd_ip::SdCard>, ip: &str) {
+    let Some(card) = sd_card.as_mut() else {
+        return;
+    };
+    match with_timeout(sd_ip::SD_TIMEOUT, sd_ip::write_ip(card, ip)).await {
+        Ok(true) => info!("Saved public IP to microSD ({})", config::SD_IP_FILE),
+        Ok(false) => error!("Failed to save public IP to microSD"),
+        Err(_) => error!("Writing public IP to microSD timed out"),
+    }
+}
+
 /// Report the public IP on boot or when it changes, then enter deep sleep.
 #[allow(
     clippy::large_stack_frames,
     reason = "task future lives in static task storage; the size is the state machine, not a poll frame"
 )]
 #[embassy_executor::task]
-async fn report_ip(stack: embassy_net::Stack<'static>, lpwr: &'static mut LowPower<'static>) {
+async fn report_ip(
+    stack: embassy_net::Stack<'static>,
+    lpwr: &'static mut LowPower<'static>,
+    sdhost: SDHOST<'static>,
+    sd_clk: GPIO14<'static>,
+    sd_cmd: GPIO15<'static>,
+    sd_data0: GPIO2<'static>,
+) {
     let mut telegram = TelegramClient::new(stack);
     let ip_tcp_state = IP_TCP_STATE.take();
+
+    // Initialize the microSD card once for this boot. If it is missing or
+    // fails, fall back to the RTC-persisted IP and keep reporting normally.
+    let mut sd_card = match SdHostController::new(sdhost, SdConfig::default()) {
+        Ok(controller) => {
+            let controller: &'static SdHostController<'static> =
+                &*mk_static!(SdHostController<'static>, controller);
+            sd_ip::open_card(controller, sd_clk, sd_cmd, sd_data0).await
+        }
+        Err(e) => {
+            error!("Failed to initialize SDMMC controller: {e:?}");
+            None
+        }
+    };
+
+    // The card is the source of truth across power cycles; RTC memory is the
+    // fallback when it is absent or unreadable.
+    let sd_saved = match sd_card.as_mut() {
+        Some(card) => match with_timeout(sd_ip::SD_TIMEOUT, sd_ip::read_ip(card)).await {
+            Ok(ip) => ip,
+            Err(_) => {
+                error!("Reading microSD card timed out");
+                None
+            }
+        },
+        None => None,
+    };
 
     // Fetch the current public IP, retrying a bounded number of times.
     let mut ip = None;
@@ -223,10 +283,26 @@ async fn report_ip(stack: embassy_net::Stack<'static>, lpwr: &'static mut LowPow
 
     info!("Public IP: {ip}");
     let mut saved_buf = [0u8; SAVED_IP_LEN];
-    let previous = load_saved_ip(&mut saved_buf);
+    let rtc_saved = load_saved_ip(&mut saved_buf);
+    let previous = match (sd_saved.as_deref(), rtc_saved) {
+        (Some(sd), Some(rtc)) if sd != rtc => {
+            warn!("microSD IP {sd} differs from RTC IP {rtc}; using microSD");
+            Some(sd)
+        }
+        (Some(sd), _) => Some(sd),
+        (None, rtc) => rtc,
+    };
 
     if previous == Some(ip.as_str()) {
         info!("Public IP unchanged ({ip}); skipping Telegram");
+        // Keep both stores in sync, e.g. create the microSD file on the first
+        // boot where it is missing even if the IP itself has not changed.
+        if rtc_saved != Some(ip.as_str()) {
+            save_ip(&ip);
+        }
+        if sd_saved.as_deref() != Some(ip.as_str()) && sd_card.is_some() {
+            save_ip_to_sd(&mut sd_card, &ip).await;
+        }
     } else {
         let message = match previous {
             Some(old) => format!("ESP32 public IP changed: {old} -> {ip}"),
@@ -252,6 +328,7 @@ async fn report_ip(stack: embassy_net::Stack<'static>, lpwr: &'static mut LowPow
 
         if sent {
             save_ip(&ip);
+            save_ip_to_sd(&mut sd_card, &ip).await;
             info!("Public IP reported to Telegram");
         } else {
             error!("Could not reach Telegram; retrying after deep sleep");

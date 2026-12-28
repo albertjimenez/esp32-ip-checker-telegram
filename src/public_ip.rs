@@ -73,14 +73,19 @@ async fn fetch_inner(
     if text.is_empty() {
         return Err(PublicIpError::Empty);
     }
-    // Guard against HTML error pages or other unexpected content.
-    if text.len() > 64
-        || !text
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b':')
-    {
+    if !is_valid_ip(text) {
         return Err(PublicIpError::Invalid);
     }
 
     Ok(String::from(text))
+}
+
+/// Guard against HTML error pages or other unexpected content. Accepts the
+/// textual forms of IPv4 and IPv6 addresses (length-limited).
+pub fn is_valid_ip(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b':')
 }

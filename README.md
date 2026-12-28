@@ -7,10 +7,15 @@ IP address, and sends it to a Telegram chat/channel.
 
 1. Connects to Wi-Fi as a station and gets an address via DHCP.
 2. Fetches the public IP over HTTP from `http://api.ipify.org`.
-3. Sends `ESP32 powered on. Public IP: <ip>` to Telegram via the Bot API over
-   HTTPS (TLS 1.3, verified against the GoDaddy G2 root CA in `certs/root.der`).
-4. If either network step fails, it retries every 10 seconds until the message
-   has been delivered, then idles.
+3. Compares the IP with the last one reported, stored in RTC memory that
+   survives deep sleep.
+4. On a cold boot or when the IP changes, sends a Telegram message via the Bot
+   API over HTTPS (TLS 1.3, verified against the GoDaddy G2 root CA in
+   `certs/root.der`). If the IP is unchanged, no message is sent. Network
+   failures are retried every 10 seconds.
+5. Enters deep sleep and wakes every hour (`WAKE_INTERVAL` in
+   `src/bin/main.rs`) to check again. The saved IP is only updated after a
+   successful Telegram send.
 
 ## Configuration
 

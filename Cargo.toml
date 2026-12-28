@@ -30,6 +30,7 @@ log                    = "0.4.27"
 
 embassy-net = { version = "0.9.1", features = [
   "dhcpv4",
+  "dns",
   "log",
   "medium-ethernet",
   "tcp",
@@ -43,8 +44,6 @@ esp-log = { version = "0.1.0", features = ["esp32", "log-04"] }
 embassy-executor = { version = "0.10.0", features = ["log"] }
 embassy-time = { version = "0.5.0", features = ["log"] }
 esp-radio = { version = "1.0.0-rc.0", features = [
-  "ble",
-  "coex",
   "esp-alloc",
   "esp32",
   "log-04",
@@ -64,12 +63,11 @@ smoltcp = { version = "0.14.0", default-features = false, features = [
   "socket-tcp",
   "socket-udp",
 ] }
-trouble-host = { version = "0.8.0", features = [
-  "default-packet-pool-mtu-255",
-  "derive",
-  "gatt",
+# TLS + HTTP client for the Telegram Bot API and public-IP lookup.
+reqwless = { git = "https://github.com/drogue-iot/reqwless", rev = "b761705cc654e6f31bc064183e219aa09b33968a", default-features = false, features = [
+  "embedded-tls",
   "log",
-  "scan",
+  "rsa",
 ] }
 
 critical-section = "1.2.0"

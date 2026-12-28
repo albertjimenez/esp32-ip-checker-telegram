@@ -1,7 +1,7 @@
 # will have compiled files and executables
 debug/
 target/
-
+opencode.jsonc
 # Editor configuration
 .vscode/
 .zed/

@@ -11,13 +11,17 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use alloc::format;
 use embassy_executor::Spawner;
+use embassy_net::{Runner, StackResources};
 use embassy_time::{Duration, Timer};
-use esp_hal::clock::CpuClock;
-use esp_hal::timer::timg::TimerGroup;
-use esp_radio::ble::controller::BleConnector;
+use esp_hal::{clock::CpuClock, rng::Rng, timer::timg::TimerGroup};
+use esp_radio::wifi::{
+    AuthenticationMethodConfig, Config, ControllerConfig, Interface, WifiController,
+    sta::StationConfig,
+};
 use log::{error, info};
-use trouble_host::prelude::*;
+use telegram_esp32::{config, mk_static, public_ip, telegram::TelegramClient};
 
 #[panic_handler]
 fn panic(panic_info: &core::panic::PanicInfo) -> ! {
@@ -26,9 +30,6 @@ fn panic(panic_info: &core::panic::PanicInfo) -> ! {
 }
 
 extern crate alloc;
-
-const CONNECTIONS_MAX: usize = 1;
-const L2CAP_CHANNELS_MAX: usize = 2; // Signal + ATT
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
@@ -43,14 +44,14 @@ async fn main(spawner: Spawner) -> ! {
     // generator version: 2.1.0
     // generator parameters: -o esp32 -o alloc -o unstable-hal -o embassy -o wifi -o ble-trouble -o log -o ci -o agents
 
-    let config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
-    let peripherals = esp_hal::init(config);
+    let hal_config = esp_hal::Config::default().with_cpu_clock(CpuClock::max());
+    let peripherals = esp_hal::init(hal_config);
 
     // Logs on UART0's default TX pin.
     esp_log::init_uart!(peripherals);
 
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: esp_bootloader_esp_idf::RECLAIMED_MEMORY_SIZE);
-    // COEX needs more RAM - so we've added some more
+    // Heap for Wi-Fi/network buffers and TLS/allocations.
     esp_alloc::heap_allocator!(size: 64 * 1024);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
@@ -58,24 +59,97 @@ async fn main(spawner: Spawner) -> ! {
 
     info!("Embassy initialized!");
 
-    let _wifi_controller =
-        esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
-            .expect("Failed to initialize Wi-Fi controller");
-    let _wifi_interface = esp_radio::wifi::Interface::station();
-    // find more examples https://github.com/embassy-rs/trouble/tree/main/examples/esp32
-    let transport = BleConnector::new(peripherals.BT, Default::default()).unwrap();
-    let ble_controller = ExternalController::<_, 1>::new(transport);
-    let mut resources: HostResources<DefaultPacketPool, CONNECTIONS_MAX, L2CAP_CHANNELS_MAX> =
-        HostResources::new();
-    let _stack = trouble_host::new(ble_controller, &mut resources).build();
+    let station_config = Config::Station(
+        StationConfig::default()
+            .with_ssid(config::WIFI_SSID.try_into().expect("Wi-Fi SSID is too long"))
+            .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
+                config::WIFI_PASSWORD
+                    .try_into()
+                    .expect("Wi-Fi password is too long"),
+            )),
+    );
 
-    // TODO: Spawn some tasks
-    let _ = spawner;
+    info!("Starting Wi-Fi");
+    let wifi_interface = Interface::station();
+    let controller = WifiController::new(
+        peripherals.WIFI,
+        ControllerConfig::default().with_initial_config(station_config),
+    )
+    .expect("Failed to initialize Wi-Fi controller");
 
-    loop {
-        info!("Hello world!");
-        Timer::after(Duration::from_secs(1)).await;
+    let net_config = embassy_net::Config::dhcpv4(Default::default());
+    let rng = Rng::new();
+    let seed = (rng.random() as u64) << 32 | rng.random() as u64;
+
+    let (stack, runner) = embassy_net::new(
+        wifi_interface,
+        net_config,
+        mk_static!(StackResources<3>, StackResources::<3>::new()),
+        seed,
+    );
+
+    spawner.spawn(connection(controller).unwrap());
+    spawner.spawn(net_task(runner).unwrap());
+
+    info!("Waiting for DHCP...");
+    stack.wait_config_up().await;
+    if let Some(v4) = stack.config_v4() {
+        info!("Got local IP: {}", v4.address);
     }
 
-    // for inspiration have a look at the examples at https://github.com/esp-rs/esp-hal/tree/esp-hal-v1.3.0/examples
+    let telegram = mk_static!(TelegramClient, TelegramClient::new(stack));
+
+    // Power-on report: fetch the public IP and send it to Telegram, retrying
+    // until both steps succeed.
+    let mut attempt = 0u32;
+    loop {
+        attempt += 1;
+        info!("Fetching public IP (attempt {attempt})...");
+
+        match public_ip::fetch(stack).await {
+            Ok(ip) => {
+                info!("Public IP: {ip}");
+                let message = format!("ESP32 powered on. Public IP: {ip}");
+                match telegram.send_message(&message).await {
+                    Ok(()) => {
+                        info!("Public IP reported to Telegram");
+                        break;
+                    }
+                    Err(e) => error!("Failed to send Telegram message: {e:?}"),
+                }
+            }
+            Err(e) => error!("Failed to fetch public IP: {e:?}"),
+        }
+
+        Timer::after(Duration::from_secs(10)).await;
+    }
+
+    // Nothing else to do; keep the executor and network tasks alive.
+    loop {
+        Timer::after(Duration::from_secs(3600)).await;
+    }
+}
+
+#[embassy_executor::task]
+async fn connection(mut controller: WifiController<'static>) {
+    info!("Wi-Fi connection task started");
+
+    loop {
+        info!("Connecting to Wi-Fi '{:?}'...", config::WIFI_SSID);
+        match controller.connect_async().await {
+            Ok(info) => {
+                info!("Wi-Fi connected: {info:?}");
+                let info = controller.wait_for_disconnect_async().await.ok();
+                info!("Wi-Fi disconnected: {info:?}");
+            }
+            Err(e) => error!("Failed to connect to Wi-Fi: {e:?}"),
+        }
+
+        Timer::after(Duration::from_secs(5)).await;
+    }
+}
+
+#[embassy_executor::task]
+async fn net_task(mut runner: Runner<'static, Interface>) {
+    runner.run().await
 }

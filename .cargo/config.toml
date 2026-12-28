@@ -13,3 +13,11 @@ target = "xtensa-esp32-none-elf"
 
 [unstable]
 build-std = ["alloc", "core"]
+
+# Compile-time configuration for the IP reporter service.
+# `force = false` means real environment variables override these values.
+[env]
+WIFI_SSID = { value = "YOUR_WIFI_SSID", force = false }
+WIFI_PASSWORD = { value = "YOUR_WIFI_PASSWORD", force = false }
+TELEGRAM_BOT_TOKEN = { value = "YOUR_BOT_TOKEN", force = false }
+TELEGRAM_CHAT_ID = { value = "YOUR_CHAT_ID", force = false }

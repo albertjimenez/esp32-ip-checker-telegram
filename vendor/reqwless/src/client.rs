@@ -16,7 +16,8 @@ use embedded_io_async::{Read, Write};
 use embedded_nal_async::{Dns, TcpConnect};
 #[cfg(feature = "embedded-tls")]
 use embedded_tls::{
-    Aes128GcmSha256, CryptoProvider, NoClock, SignatureScheme, TlsError, TlsVerifier, pki::CertVerifier,
+    Aes128GcmSha256, CryptoProvider, NoClock, SignatureScheme, TlsError, TlsVerifier,
+    pki::CertVerifier,
 };
 use nourl::{Url, UrlScheme};
 #[cfg(feature = "embedded-tls")]
@@ -89,10 +90,17 @@ impl<'a> CryptoProvider for Provider<'a> {
         use crate::fmt::Try;
         use p256::{SecretKey, ecdsa::SigningKey};
 
-        let priv_key_bytes = self.priv_key.into_result().map_err(|_| TlsError::InvalidPrivateKey)?;
-        let secret_key = SecretKey::from_sec1_der(priv_key_bytes).map_err(|_| TlsError::InvalidPrivateKey)?;
+        let priv_key_bytes = self
+            .priv_key
+            .into_result()
+            .map_err(|_| TlsError::InvalidPrivateKey)?;
+        let secret_key =
+            SecretKey::from_sec1_der(priv_key_bytes).map_err(|_| TlsError::InvalidPrivateKey)?;
 
-        Ok((SigningKey::from(secret_key), SignatureScheme::EcdsaSecp256r1Sha256))
+        Ok((
+            SigningKey::from(secret_key),
+            SignatureScheme::EcdsaSecp256r1Sha256,
+        ))
     }
 
     fn client_cert(&mut self) -> Option<embedded_tls::Certificate<impl AsRef<[u8]>>> {
@@ -120,7 +128,12 @@ pub enum TlsVerify<'a> {
 
 #[cfg(feature = "embedded-tls")]
 impl<'a> TlsConfig<'a> {
-    pub fn new(seed: u64, read_buffer: &'a mut [u8], write_buffer: &'a mut [u8], verify: TlsVerify<'a>) -> Self {
+    pub fn new(
+        seed: u64,
+        read_buffer: &'a mut [u8],
+        write_buffer: &'a mut [u8],
+        verify: TlsVerify<'a>,
+    ) -> Self {
         Self {
             seed,
             write_buffer,
@@ -205,10 +218,11 @@ where
                         server_name: None, // don't set it here because it would reference a local variable
                         auth_mode: mbedtls_rs::AuthMode::Required,
                         min_version: tls.version,
-                        alpn_protocols: None, // reqwless uses a fixed application layer protocol anyway 
+                        alpn_protocols: None, // reqwless uses a fixed application layer protocol anyway
                     }),
                 )?;
-                session.set_server_name(core::ffi::CStr::from_bytes_with_nul(&servername).unwrap())?;
+                session
+                    .set_server_name(core::ffi::CStr::from_bytes_with_nul(&servername).unwrap())?;
 
                 session.connect().await?;
                 Ok(HttpConnection::Tls(session))
@@ -224,25 +238,31 @@ where
                 let rng = ChaCha8Rng::seed_from_u64(tls.seed);
                 let mut config = TlsConfig::new().with_server_name(url.host());
 
-                let mut conn: embedded_tls::TlsConnection<'conn, T::Connection<'conn>, embedded_tls::Aes128GcmSha256> =
-                    embedded_tls::TlsConnection::new(conn, tls.read_buffer, tls.write_buffer);
+                let mut conn: embedded_tls::TlsConnection<
+                    'conn,
+                    T::Connection<'conn>,
+                    embedded_tls::Aes128GcmSha256,
+                > = embedded_tls::TlsConnection::new(conn, tls.read_buffer, tls.write_buffer);
 
                 match tls.verify {
                     TlsVerify::None => {
                         use embedded_tls::UnsecureProvider;
-                        conn.open(TlsContext::new(&config, UnsecureProvider::new(rng))).await?;
+                        conn.open(TlsContext::new(&config, UnsecureProvider::new(rng)))
+                            .await?;
                     }
                     TlsVerify::Psk { identity, psk } => {
                         use embedded_tls::UnsecureProvider;
                         config = config.with_psk(psk, &[identity]);
-                        conn.open(TlsContext::new(&config, UnsecureProvider::new(rng))).await?;
+                        conn.open(TlsContext::new(&config, UnsecureProvider::new(rng)))
+                            .await?;
                     }
                     TlsVerify::Certificate { ca, cert, key } => {
                         use embedded_tls::Certificate;
 
                         let cert = cert.and_then(|cert| Some(Certificate::X509(cert)));
                         let key = if let Some(key) = key {
-                            let k = pkcs8::PrivateKeyInfo::try_from(key).map_err(|_| TlsError::InvalidPrivateKey)?;
+                            let k = pkcs8::PrivateKeyInfo::try_from(key)
+                                .map_err(|_| TlsError::InvalidPrivateKey)?;
                             Some(k.private_key)
                         } else {
                             None
@@ -252,7 +272,9 @@ where
                             &config,
                             Provider {
                                 rng: rng,
-                                verifier: embedded_tls::pki::CertVerifier::new(Certificate::X509(ca)),
+                                verifier: embedded_tls::pki::CertVerifier::new(Certificate::X509(
+                                    ca,
+                                )),
                                 cert,
                                 priv_key: key,
                             },
@@ -367,7 +389,9 @@ where
         'conn: 'buf,
     {
         match self {
-            HttpConnection::Plain(conn) => HttpConnection::PlainBuffered(BufferedWrite::new(conn, tx_buf)),
+            HttpConnection::Plain(conn) => {
+                HttpConnection::PlainBuffered(BufferedWrite::new(conn, tx_buf))
+            }
             HttpConnection::PlainBuffered(conn) => HttpConnection::PlainBuffered(conn),
             HttpConnection::Tls(tls) => HttpConnection::Tls(tls),
         }
@@ -389,7 +413,10 @@ where
         Response::read(self, request.method, rx_buf).await
     }
 
-    async fn write_request<'req, B: RequestBody>(&mut self, request: &Request<'req, B>) -> Result<(), Error> {
+    async fn write_request<'req, B: RequestBody>(
+        &mut self,
+        request: &Request<'req, B>,
+    ) -> Result<(), Error> {
         request.write_header(self).await?;
 
         if let Some(body) = request.body.as_ref() {
@@ -416,7 +443,8 @@ where
                         }
                         HttpConnection::PlainBuffered(buffered) => {
                             let (conn, buf, unwritten) = buffered.split();
-                            let mut writer = BufferingChunkedBodyWriter::new_with_data(conn, buf, unwritten);
+                            let mut writer =
+                                BufferingChunkedBodyWriter::new_with_data(conn, buf, unwritten);
                             body.write(&mut writer).await?;
                             writer.terminate().await.map_err(|e| e.kind())?;
                             buffered.clear();
@@ -627,27 +655,42 @@ where
     }
 
     /// Create a new scoped GET http request.
-    pub fn get<'req>(&'req mut self, path: &'req str) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
+    pub fn get<'req>(
+        &'req mut self,
+        path: &'req str,
+    ) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
         self.request(Method::GET, path)
     }
 
     /// Create a new scoped POST http request.
-    pub fn post<'req>(&'req mut self, path: &'req str) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
+    pub fn post<'req>(
+        &'req mut self,
+        path: &'req str,
+    ) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
         self.request(Method::POST, path)
     }
 
     /// Create a new scoped PUT http request.
-    pub fn put<'req>(&'req mut self, path: &'req str) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
+    pub fn put<'req>(
+        &'req mut self,
+        path: &'req str,
+    ) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
         self.request(Method::PUT, path)
     }
 
     /// Create a new scoped DELETE http request.
-    pub fn delete<'req>(&'req mut self, path: &'req str) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
+    pub fn delete<'req>(
+        &'req mut self,
+        path: &'req str,
+    ) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
         self.request(Method::DELETE, path)
     }
 
     /// Create a new scoped HEAD http request.
-    pub fn head<'req>(&'req mut self, path: &'req str) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
+    pub fn head<'req>(
+        &'req mut self,
+        path: &'req str,
+    ) -> HttpResourceRequestBuilder<'req, 'res, C, ()> {
         self.request(Method::HEAD, path)
     }
 
@@ -791,7 +834,10 @@ mod tests {
         let request = Request::new(Method::POST, "/").body([].as_slice()).build();
         conn.write_request(&request).await.unwrap();
 
-        assert_eq!(b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n", buffer.0.as_slice());
+        assert_eq!(
+            b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+            buffer.0.as_slice()
+        );
     }
 
     #[tokio::test]
@@ -799,10 +845,15 @@ mod tests {
         let mut buffer = VecBuffer::default();
         let mut conn = HttpConnection::Plain(&mut buffer);
 
-        let request = Request::new(Method::POST, "/").body(b"BODY".as_slice()).build();
+        let request = Request::new(Method::POST, "/")
+            .body(b"BODY".as_slice())
+            .build();
         conn.write_request(&request).await.unwrap();
 
-        assert_eq!(b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nBODY", buffer.0.as_slice());
+        assert_eq!(
+            b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\nBODY",
+            buffer.0.as_slice()
+        );
     }
 
     struct ChunkedBody(&'static [&'static [u8]]);
@@ -826,7 +877,9 @@ mod tests {
         let mut conn = HttpConnection::Plain(&mut buffer);
 
         static CHUNKS: [&'static [u8]; 2] = [b"PART1", b"PART2"];
-        let request = Request::new(Method::POST, "/").body(ChunkedBody(&CHUNKS)).build();
+        let request = Request::new(Method::POST, "/")
+            .body(ChunkedBody(&CHUNKS))
+            .build();
         conn.write_request(&request).await.unwrap();
 
         assert_eq!(
@@ -842,7 +895,9 @@ mod tests {
         let mut conn = HttpConnection::Plain(&mut buffer).into_buffered(&mut tx_buf);
 
         static CHUNKS: [&'static [u8]; 2] = [b"PART1", b"PART2"];
-        let request = Request::new(Method::POST, "/").body(ChunkedBody(&CHUNKS)).build();
+        let request = Request::new(Method::POST, "/")
+            .body(ChunkedBody(&CHUNKS))
+            .build();
         conn.write_request(&request).await.unwrap();
 
         assert_eq!(

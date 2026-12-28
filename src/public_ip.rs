@@ -53,7 +53,10 @@ async fn fetch_inner(
         .map_err(PublicIpError::Http)?;
     let mut request = request.headers(&[("Host", IP_HOST), ("Connection", "close")]);
 
-    let response = request.send(&mut rx_buf).await.map_err(PublicIpError::Http)?;
+    let response = request
+        .send(&mut rx_buf)
+        .await
+        .map_err(PublicIpError::Http)?;
     if response.status.0 != 200 {
         return Err(PublicIpError::Invalid);
     }
@@ -63,7 +66,9 @@ async fn fetch_inner(
         .read_to_end()
         .await
         .map_err(PublicIpError::Http)?;
-    let text = core::str::from_utf8(body).map_err(|_| PublicIpError::Invalid)?.trim();
+    let text = core::str::from_utf8(body)
+        .map_err(|_| PublicIpError::Invalid)?
+        .trim();
 
     if text.is_empty() {
         return Err(PublicIpError::Empty);

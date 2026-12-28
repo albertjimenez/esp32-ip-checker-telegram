@@ -1,8 +1,8 @@
 use embedded_io_async::{BufRead, Error as _, ErrorType, Read};
 
 use crate::{
-    reader::{BufferingReader, ReadBuffer},
     Error, TryBufRead,
+    reader::{BufferingReader, ReadBuffer},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -181,7 +181,8 @@ where
 
             // ... move the buffer by that many bytes to avoid overwriting in the next iteration.
             reader.raw_body.buffer.loaded = was_loaded - consumed_from_buffer;
-            reader.raw_body.buffer.buffer = &mut reader.raw_body.buffer.buffer[consumed_from_buffer..];
+            reader.raw_body.buffer.buffer =
+                &mut reader.raw_body.buffer.buffer[consumed_from_buffer..];
         }
 
         if !reader.is_done() {
@@ -225,7 +226,11 @@ where
         if remaining == 0 {
             Ok(&[])
         } else {
-            let buf = self.raw_body.fill_buf().await.map_err(|e| Error::Network(e.kind()))?;
+            let buf = self
+                .raw_body
+                .fill_buf()
+                .await
+                .map_err(|e| Error::Network(e.kind()))?;
             let len = buf.len().min(remaining);
             Ok(&buf[..len])
         }

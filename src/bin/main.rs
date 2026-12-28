@@ -14,17 +14,16 @@
 use alloc::format;
 use embassy_executor::Spawner;
 use embassy_net::{Runner, StackResources};
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::{
     clock::CpuClock,
     rng::Rng,
     rtc_cntl::{
-        SocResetReason,
-        reset_reason,
+        SocResetReason, reset_reason,
         sleep::{LowPower, RtcSleepConfig},
         wakeup_cause,
     },
-    system::Cpu,
+    system::{Cpu, software_reset},
     time::{Duration as HalDuration, Instant as HalInstant},
     timer::timg::TimerGroup,
 };
@@ -33,6 +32,8 @@ use esp_radio::wifi::{
     sta::StationConfig,
 };
 use log::{error, info};
+use portable_atomic::{AtomicU8, Ordering};
+use static_cell::ConstStaticCell;
 use telegram_esp32::{
     config, mk_static,
     public_ip::{self, TcpState as IpPublicTcpState},
@@ -42,7 +43,10 @@ use telegram_esp32::{
 #[panic_handler]
 fn panic(panic_info: &core::panic::PanicInfo) -> ! {
     error!("{}", panic_info);
-    loop {}
+    // Recover instead of hanging forever: reset the chip so the device reboots
+    // and retries on its own. This only runs on panic, so it can never affect
+    // normal operation.
+    software_reset()
 }
 
 extern crate alloc;
@@ -75,14 +79,21 @@ async fn main(spawner: Spawner) -> ! {
 
     info!("Embassy initialized!");
     let reset = reset_reason(Cpu::ProCpu).unwrap_or(SocResetReason::ChipPowerOn);
-    info!("Reset reason: {reset:?}, wakeup cause: {:?}", wakeup_cause());
+    info!(
+        "Reset reason: {reset:?}, wakeup cause: {:?}",
+        wakeup_cause()
+    );
 
     // Needed later to put the chip into deep sleep after reporting.
     let lpwr = mk_static!(LowPower<'static>, LowPower::new(peripherals.LPWR));
 
     let station_config = Config::Station(
         StationConfig::default()
-            .with_ssid(config::WIFI_SSID.try_into().expect("Wi-Fi SSID is too long"))
+            .with_ssid(
+                config::WIFI_SSID
+                    .try_into()
+                    .expect("Wi-Fi SSID is too long"),
+            )
             .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
                 config::WIFI_PASSWORD
                     .try_into()
@@ -113,9 +124,19 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(net_task(runner).unwrap());
 
     info!("Waiting for DHCP...");
-    stack.wait_config_up().await;
-    if let Some(v4) = stack.config_v4() {
-        info!("Got local IP: {}", v4.address);
+    // Bound the DHCP wait: if the network never comes up, deep-sleep and retry
+    // on the next wake instead of hanging here forever.
+    match with_timeout(Duration::from_secs(30), stack.wait_config_up()).await {
+        Ok(()) => {
+            if let Some(v4) = stack.config_v4() {
+                info!("Got local IP: {}", v4.address);
+            }
+        }
+        Err(_) => {
+            error!("DHCP timed out after 30s; entering deep sleep to retry later");
+            lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
+            lpwr.sleep_deep(RtcSleepConfig::deep());
+        }
     }
 
     // Run the TLS-heavy report in its own task so its large future lives in
@@ -135,12 +156,13 @@ const WAKE_INTERVAL: HalDuration = HalDuration::from_secs(60 * 60);
 /// deep sleep; it is zeroed on a cold boot.
 const SAVED_IP_LEN: usize = 64;
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
-static mut SAVED_PUBLIC_IP: [u8; SAVED_IP_LEN] = [0; SAVED_IP_LEN];
+static SAVED_PUBLIC_IP: [AtomicU8; SAVED_IP_LEN] = [const { AtomicU8::new(0) }; SAVED_IP_LEN];
 
 /// Copies the persisted IP into `buf`; returns `None` on a cold boot (empty).
 fn load_saved_ip(buf: &mut [u8; SAVED_IP_LEN]) -> Option<&str> {
-    let src = unsafe { &*core::ptr::addr_of!(SAVED_PUBLIC_IP) };
-    buf.copy_from_slice(src);
+    for (dst, src) in buf.iter_mut().zip(SAVED_PUBLIC_IP.iter()) {
+        *dst = src.load(Ordering::Relaxed);
+    }
     let len = buf.iter().position(|&b| b == 0)?;
     core::str::from_utf8(&buf[..len]).ok()
 }
@@ -151,63 +173,88 @@ fn save_ip(ip: &str) {
         error!("IP address too long to persist; not saving");
         return;
     }
-    let mut buf = [0u8; SAVED_IP_LEN];
-    buf[..bytes.len()].copy_from_slice(bytes);
-    unsafe {
-        (core::ptr::addr_of_mut!(SAVED_PUBLIC_IP) as *mut [u8; SAVED_IP_LEN]).write(buf);
+    for (i, slot) in SAVED_PUBLIC_IP.iter().enumerate() {
+        let byte = bytes.get(i).copied().unwrap_or(0);
+        slot.store(byte, Ordering::Relaxed);
     }
 }
 
+/// Maximum attempts per network operation before giving up and deep-sleeping
+/// (we simply retry on the next wake). Stops the device from burning power
+/// retrying forever when the network is down.
+const MAX_NETWORK_ATTEMPTS: u32 = 5;
+
+static IP_TCP_STATE: ConstStaticCell<IpPublicTcpState> =
+    ConstStaticCell::new(IpPublicTcpState::new());
+
 /// Report the public IP on boot or when it changes, then enter deep sleep.
+#[allow(
+    clippy::large_stack_frames,
+    reason = "task future lives in static task storage; the size is the state machine, not a poll frame"
+)]
 #[embassy_executor::task]
-async fn report_ip(
-    stack: embassy_net::Stack<'static>,
-    lpwr: &'static mut LowPower<'static>,
-) {
-    let telegram = mk_static!(TelegramClient, TelegramClient::new(stack));
-    let ip_tcp_state = mk_static!(IpPublicTcpState, IpPublicTcpState::new());
+async fn report_ip(stack: embassy_net::Stack<'static>, lpwr: &'static mut LowPower<'static>) {
+    let mut telegram = TelegramClient::new(stack);
+    let ip_tcp_state = IP_TCP_STATE.take();
 
-    loop {
-        // Fetch the current public IP, retrying until the lookup succeeds.
-        let ip = {
-            let mut attempt = 0u32;
-            loop {
-                attempt += 1;
-                info!("Fetching public IP (attempt {attempt})...");
-                match public_ip::fetch(stack, ip_tcp_state).await {
-                    Ok(ip) => {
-                        info!("Public IP: {ip}");
-                        break ip;
-                    }
-                    Err(e) => error!("Failed to fetch public IP: {e:?}"),
-                }
-                Timer::after(Duration::from_secs(10)).await;
+    // Fetch the current public IP, retrying a bounded number of times.
+    let mut ip = None;
+    for attempt in 1..=MAX_NETWORK_ATTEMPTS {
+        info!("Fetching public IP (attempt {attempt})...");
+        match public_ip::fetch(stack, ip_tcp_state).await {
+            Ok(found) => {
+                ip = Some(found);
+                break;
             }
-        };
-
-        let mut saved_buf = [0u8; SAVED_IP_LEN];
-        let previous = load_saved_ip(&mut saved_buf);
-
-        if previous == Some(ip.as_str()) {
-            info!("Public IP unchanged ({ip}); skipping Telegram");
-            break;
+            Err(e) => {
+                error!("Failed to fetch public IP: {e:?}");
+                if attempt < MAX_NETWORK_ATTEMPTS {
+                    Timer::after(Duration::from_secs(10)).await;
+                }
+            }
         }
+    }
 
+    let Some(ip) = ip else {
+        error!("Could not fetch the public IP; retrying after deep sleep");
+        lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
+        lpwr.sleep_deep(RtcSleepConfig::deep());
+    };
+
+    info!("Public IP: {ip}");
+    let mut saved_buf = [0u8; SAVED_IP_LEN];
+    let previous = load_saved_ip(&mut saved_buf);
+
+    if previous == Some(ip.as_str()) {
+        info!("Public IP unchanged ({ip}); skipping Telegram");
+    } else {
         let message = match previous {
             Some(old) => format!("ESP32 public IP changed: {old} -> {ip}"),
             None => format!("ESP32 powered on. Public IP: {ip}"),
         };
 
-        match telegram.send_message(&message).await {
-            Ok(()) => {
-                save_ip(&ip);
-                info!("Public IP reported to Telegram");
-                break;
+        // Send the message, retrying a bounded number of times.
+        let mut sent = false;
+        for attempt in 1..=MAX_NETWORK_ATTEMPTS {
+            match telegram.send_message(&message).await {
+                Ok(()) => {
+                    sent = true;
+                    break;
+                }
+                Err(e) => {
+                    error!("Failed to send Telegram message: {e:?}");
+                    if attempt < MAX_NETWORK_ATTEMPTS {
+                        Timer::after(Duration::from_secs(10)).await;
+                    }
+                }
             }
-            Err(e) => {
-                error!("Failed to send Telegram message: {e:?}");
-                Timer::after(Duration::from_secs(10)).await;
-            }
+        }
+
+        if sent {
+            save_ip(&ip);
+            info!("Public IP reported to Telegram");
+        } else {
+            error!("Could not reach Telegram; retrying after deep sleep");
         }
     }
 
@@ -216,19 +263,24 @@ async fn report_ip(
     lpwr.sleep_deep(RtcSleepConfig::deep());
 }
 
+#[allow(
+    clippy::large_stack_frames,
+    reason = "task future lives in static task storage; the poll frame is ~1.2 KiB"
+)]
 #[embassy_executor::task]
 async fn connection(mut controller: WifiController<'static>) {
     info!("Wi-Fi connection task started");
 
     loop {
         info!("Connecting to Wi-Fi '{:?}'...", config::WIFI_SSID);
-        match controller.connect_async().await {
-            Ok(info) => {
+        match with_timeout(Duration::from_secs(15), controller.connect_async()).await {
+            Ok(Ok(info)) => {
                 info!("Wi-Fi connected: {info:?}");
                 let info = controller.wait_for_disconnect_async().await.ok();
                 info!("Wi-Fi disconnected: {info:?}");
             }
-            Err(e) => error!("Failed to connect to Wi-Fi: {e:?}"),
+            Ok(Err(e)) => error!("Failed to connect to Wi-Fi: {e:?}"),
+            Err(_) => error!("Wi-Fi connect timed out"),
         }
 
         Timer::after(Duration::from_secs(5)).await;

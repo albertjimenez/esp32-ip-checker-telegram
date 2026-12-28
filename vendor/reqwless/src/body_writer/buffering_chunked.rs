@@ -83,7 +83,10 @@ where
     /// Append data to the current chunk and return the number of bytes appended.
     /// This returns 0 if there is no current chunk to append to.
     fn append_current_chunk(&mut self, buf: &[u8]) -> usize {
-        let buffered = usize::min(buf.len(), self.buf.len().saturating_sub(NEWLINE.len() + self.pos));
+        let buffered = usize::min(
+            buf.len(),
+            self.buf.len().saturating_sub(NEWLINE.len() + self.pos),
+        );
         if buffered > 0 {
             self.buf[self.pos..self.pos + buffered].copy_from_slice(&buf[..buffered]);
             self.pos += buffered;

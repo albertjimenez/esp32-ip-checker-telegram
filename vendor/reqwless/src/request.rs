@@ -1,6 +1,6 @@
+use crate::Error;
 /// Low level API for encoding requests and decoding responses.
 use crate::headers::ContentType;
-use crate::Error;
 use core::fmt::Write as _;
 use embedded_io::Error as _;
 use embedded_io_async::Write;
@@ -65,7 +65,10 @@ where
 
 /// Request authentication scheme.
 pub enum Auth<'a> {
-    Basic { username: &'a str, password: &'a str },
+    Basic {
+        username: &'a str,
+        password: &'a str,
+    },
 }
 
 impl<'req> Request<'req, ()> {
@@ -148,7 +151,7 @@ where
         if let Some(auth) = &self.auth {
             match auth {
                 Auth::Basic { username, password } => {
-                    use base64::engine::{general_purpose, Engine as _};
+                    use base64::engine::{Engine as _, general_purpose};
 
                     let mut combined: String<128> = String::new();
                     write!(combined, "{}:{}", username, password).map_err(|_| Error::Codec)?;
@@ -157,7 +160,10 @@ where
                         .encode_slice(combined.as_bytes(), &mut authz)
                         .map_err(|_| Error::Codec)?;
                     write_str(c, "Authorization: Basic ").await?;
-                    write_str(c, unsafe { core::str::from_utf8_unchecked(&authz[..authz_len]) }).await?;
+                    write_str(c, unsafe {
+                        core::str::from_utf8_unchecked(&authz[..authz_len])
+                    })
+                    .await?;
                     write_str(c, "\r\n").await?;
                 }
             }
@@ -386,7 +392,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n", buffer.as_slice());
+        assert_eq!(
+            b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+            buffer.as_slice()
+        );
     }
 
     #[tokio::test]
@@ -399,7 +408,10 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n", buffer.as_slice());
+        assert_eq!(
+            b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n",
+            buffer.as_slice()
+        );
     }
 
     struct ChunkedBody;
@@ -442,6 +454,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(b"GET / HTTP/1.1\r\nAccept: application/json\r\n\r\n", buffer.as_slice());
+        assert_eq!(
+            b"GET / HTTP/1.1\r\nAccept: application/json\r\n\r\n",
+            buffer.as_slice()
+        );
     }
 }

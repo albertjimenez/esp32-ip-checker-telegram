@@ -26,20 +26,19 @@ esp-rtos = { version = "0.5.0", features = [
 ] }
 
 esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp32", "log-04"] }
-log                    = "0.4.27"
+log                    = { version = "0.4.27", features = ["release_max_level_info"] }
 
 embassy-net = { version = "0.9.1", features = [
   "dhcpv4",
   "dns",
-  "log",
   "medium-ethernet",
   "tcp",
 ] }
 esp-alloc = { version = "0.12.0", features = ["esp32"] }
 esp-log = { version = "0.1.0", features = ["esp32", "log-04"] }
 # for more networking protocol support see https://crates.io/crates/edge-net
-embassy-executor = { version = "0.10.0", features = ["log"] }
-embassy-time = { version = "0.5.0", features = ["log"] }
+embassy-executor = { version = "0.10.0" }
+embassy-time = { version = "0.5.0" }
 esp-radio = { version = "1.0.0-rc.0", features = [
   "esp-alloc",
   "esp32",
@@ -53,12 +52,12 @@ esp-radio = { version = "1.0.0-rc.0", features = [
 # is larger than 4 KiB).
 reqwless = { path = "vendor/reqwless", default-features = false, features = [
   "embedded-tls",
-  "log",
   "rsa",
 ] }
 
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
+portable-atomic  = { version = "1.15.0", default-features = false }
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
@@ -69,6 +68,8 @@ opt-level = "s"
 
 [profile.release]
 codegen-units = 1     # LLVM can perform better optimizations using a single thread
-debug         = 2     # prefer slower builds but better debugging experience
+debug         = false # keep production images small
 lto           = 'fat'
-opt-level     = 's'
+opt-level     = 'z'   # optimize for size
+panic         = 'abort'
+strip         = true

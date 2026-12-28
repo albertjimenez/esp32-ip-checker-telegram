@@ -13,8 +13,9 @@ use reqwless::{
     headers::ContentType,
     request::{Method, RequestBuilder},
 };
+use static_cell::ConstStaticCell;
 
-use crate::{config, mk_static};
+use crate::config;
 
 /// GoDaddy Root Certificate Authority - G2 (DER), the root CA for
 /// `api.telegram.org`. Valid until 2037-12-31.
@@ -23,6 +24,17 @@ const ROOT_CERT: &[u8] = include_bytes!("../certs/root.der");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 type TcpState = TcpClientState<1, 1500, 1500>;
+
+const TLS_RX_LEN: usize = 16_640;
+const TLS_TX_LEN: usize = 4096;
+const HTTP_RX_LEN: usize = 4096;
+
+// Global static storage keeps the large buffers off both the task stack and
+// the Rust task future. ConstStaticCell puts them in .bss without a stack copy.
+static TLS_RX: ConstStaticCell<[u8; TLS_RX_LEN]> = ConstStaticCell::new([0; TLS_RX_LEN]);
+static TLS_TX: ConstStaticCell<[u8; TLS_TX_LEN]> = ConstStaticCell::new([0; TLS_TX_LEN]);
+static HTTP_RX: ConstStaticCell<[u8; HTTP_RX_LEN]> = ConstStaticCell::new([0; HTTP_RX_LEN]);
+static TCP_STATE: ConstStaticCell<TcpState> = ConstStaticCell::new(TcpClientState::new());
 
 #[derive(Debug)]
 pub enum TelegramError {
@@ -40,20 +52,20 @@ impl From<reqwless::Error> for TelegramError {
 pub struct TelegramClient {
     stack: Stack<'static>,
     tcp_state: &'static TcpState,
-    // TLS needs a large read buffer; keep all buffers out of the task stack.
-    tls_rx: [u8; 16_640],
-    tls_tx: [u8; 4096],
-    http_rx: [u8; 4096],
+    // References to global buffers; keep the struct itself tiny.
+    tls_rx: &'static mut [u8; TLS_RX_LEN],
+    tls_tx: &'static mut [u8; TLS_TX_LEN],
+    http_rx: &'static mut [u8; HTTP_RX_LEN],
 }
 
 impl TelegramClient {
     pub fn new(stack: Stack<'static>) -> Self {
         Self {
             stack,
-            tcp_state: mk_static!(TcpState, TcpClientState::new()),
-            tls_rx: [0; 16_640],
-            tls_tx: [0; 4096],
-            http_rx: [0; 4096],
+            tcp_state: TCP_STATE.take(),
+            tls_rx: TLS_RX.take(),
+            tls_tx: TLS_TX.take(),
+            http_rx: HTTP_RX.take(),
         }
     }
 
@@ -81,8 +93,8 @@ impl TelegramClient {
 
         let tls_config = TlsConfig::new(
             tls_seed,
-            &mut self.tls_rx,
-            &mut self.tls_tx,
+            &mut self.tls_rx[..],
+            &mut self.tls_tx[..],
             TlsVerify::Certificate {
                 ca: ROOT_CERT,
                 cert: None,
@@ -111,7 +123,7 @@ impl TelegramClient {
             .body(body.as_bytes())
             .content_type(ContentType::ApplicationJson);
 
-        let response = request.send(&mut self.http_rx).await?;
+        let response = request.send(&mut self.http_rx[..]).await?;
         let status = response.status.0;
         let resp_body = response.body().read_to_end().await?;
         let resp_text = core::str::from_utf8(resp_body).unwrap_or("<invalid UTF-8>");

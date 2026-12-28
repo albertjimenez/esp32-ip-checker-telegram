@@ -593,7 +593,6 @@ dependencies = [
  "document-features",
  "embassy-executor-macros",
  "embassy-executor-timer-queue",
- "log",
 ]
 
 [[package]]
@@ -642,7 +641,6 @@ dependencies = [
  "embedded-io-async 0.7.0",
  "embedded-nal-async",
  "heapless",
- "log",
  "managed",
  "smoltcp",
 ]
@@ -694,7 +692,6 @@ dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "futures-core",
- "log",
 ]
 
 [[package]]
@@ -2023,7 +2020,6 @@ dependencies = [
  "heapless",
  "hex",
  "httparse",
- "log",
  "nourl",
  "p256",
  "pkcs8",
@@ -2417,6 +2413,7 @@ dependencies = [
  "esp-radio",
  "esp-rtos",
  "log",
+ "portable-atomic",
  "reqwless",
  "static_cell",
 ]

@@ -21,7 +21,11 @@ where
             return Ok(0);
         }
 
-        let read = self.raw_body.read(buf).await.map_err(|e| Error::Network(e.kind()))?;
+        let read = self
+            .raw_body
+            .read(buf)
+            .await
+            .map_err(|e| Error::Network(e.kind()))?;
         self.remaining -= read;
 
         Ok(read)

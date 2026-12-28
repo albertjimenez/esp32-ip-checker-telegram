@@ -1,21 +1,27 @@
 # telegram-esp32
 
-ESP32 firmware that, on every power-on, connects to Wi-Fi, looks up the public
-IP address, and sends it to a Telegram chat/channel.
+ESP32 firmware that wakes hourly, checks whether its public IP changed, and
+reports changes to a Telegram chat/channel. It returns to deep sleep between
+checks.
 
 ## How it works
 
-1. Connects to Wi-Fi as a station and gets an address via DHCP.
+1. Connects to Wi-Fi as a station and gets an address via DHCP (30-second
+   timeout, then deep-sleeps and retries on the next wake).
 2. Fetches the public IP over HTTP from `http://api.ipify.org`.
 3. Compares the IP with the last one reported, stored in RTC memory that
    survives deep sleep.
 4. On a cold boot or when the IP changes, sends a Telegram message via the Bot
    API over HTTPS (TLS 1.3, verified against the GoDaddy G2 root CA in
-   `certs/root.der`). If the IP is unchanged, no message is sent. Network
-   failures are retried every 10 seconds.
-5. Enters deep sleep and wakes every hour (`WAKE_INTERVAL` in
+   `certs/root.der`). If the IP is unchanged, no message is sent.
+5. Network failures (Wi-Fi connect, IP fetch, Telegram send) are retried a
+   bounded number of times; if they still fail, the device goes back to deep
+   sleep and retries on the next hourly wake instead of staying awake.
+6. Enters deep sleep and wakes every hour (`WAKE_INTERVAL` in
    `src/bin/main.rs`) to check again. The saved IP is only updated after a
    successful Telegram send.
+7. A panic logs the message and resets the chip so the device recovers on its
+   own.
 
 ## Configuration
 
@@ -48,7 +54,7 @@ If flashing fails, put the board in bootloader mode and check the serial port
 
 ## Layout
 
-- `src/bin/main.rs` – Wi-Fi/DHCP setup, connection tasks, boot-time report loop.
+- `src/bin/main.rs` – Wi-Fi/DHCP setup, connection tasks, report and deep-sleep loop.
 - `src/telegram.rs` – Telegram Bot API client (`sendMessage`) with TLS buffers.
 - `src/public_ip.rs` – public IP lookup via `api.ipify.org`.
 - `src/config.rs` – compile-time credentials from environment variables.

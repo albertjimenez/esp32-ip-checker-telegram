@@ -42,7 +42,11 @@ where
     C: Read,
 {
     // Read at least the headers from the connection.
-    pub async fn read(conn: &'resp mut C, method: Method, header_buf: &'buf mut [u8]) -> Result<Self, Error> {
+    pub async fn read(
+        conn: &'resp mut C,
+        method: Method,
+        header_buf: &'buf mut [u8],
+    ) -> Result<Self, Error> {
         let mut header_len = 0;
         let mut pos = 0;
         while pos < header_buf.len() {
@@ -64,7 +68,9 @@ where
             // Look for header end
             let mut headers = [httparse::EMPTY_HEADER; 64];
             let mut response = httparse::Response::new(&mut headers);
-            let parse_status = response.parse(&header_buf[..pos]).map_err(|_| Error::Codec)?;
+            let parse_status = response
+                .parse(&header_buf[..pos])
+                .map_err(|_| Error::Codec)?;
             if parse_status.is_complete() {
                 header_len = parse_status.unwrap();
                 break;
@@ -218,10 +224,12 @@ impl ReaderHint {
     fn reader<R: Read>(self, raw_body: R) -> BodyReader<R> {
         match self {
             ReaderHint::Empty => BodyReader::Empty,
-            ReaderHint::FixedLength(content_length) => BodyReader::FixedLength(FixedLengthBodyReader {
-                raw_body,
-                remaining: content_length,
-            }),
+            ReaderHint::FixedLength(content_length) => {
+                BodyReader::FixedLength(FixedLengthBodyReader {
+                    raw_body,
+                    remaining: content_length,
+                })
+            }
             ReaderHint::Chunked => BodyReader::Chunked(ChunkedBodyReader::new(raw_body)),
             ReaderHint::ToEnd => BodyReader::ToEnd(raw_body),
         }
@@ -557,7 +565,8 @@ mod tests {
 
     #[tokio::test]
     async fn can_read_no_content_with_zero_content_length() {
-        let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+        let mut conn =
+            FakeSingleReadConnection::new(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
         let mut response_buf = [0; 200];
         let response = Response::read(&mut conn, Method::POST, &mut response_buf)
             .await
@@ -569,7 +578,9 @@ mod tests {
 
     #[tokio::test]
     async fn cannot_read_no_content_with_nonzero_content_length() {
-        let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\nHELLO");
+        let mut conn = FakeSingleReadConnection::new(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\nHELLO",
+        );
         let mut response_buf = [0; 200];
         let response = Response::read(&mut conn, Method::POST, &mut response_buf).await;
 
@@ -578,9 +589,13 @@ mod tests {
 
     #[tokio::test]
     async fn can_read_with_content_length_with_same_buffer() {
-        let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nHELLO WORLD");
+        let mut conn = FakeSingleReadConnection::new(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nHELLO WORLD",
+        );
         let mut response_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut response_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut response_buf)
+            .await
+            .unwrap();
 
         let body = response.body().read_to_end().await.unwrap();
 
@@ -590,12 +605,21 @@ mod tests {
 
     #[tokio::test]
     async fn can_read_with_content_length_to_other_buffer() {
-        let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nHELLO WORLD");
+        let mut conn = FakeSingleReadConnection::new(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nHELLO WORLD",
+        );
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let mut body_buf = [0; 200];
-        let len = response.body().reader().read_to_end(&mut body_buf).await.unwrap();
+        let len = response
+            .body()
+            .reader()
+            .read_to_end(&mut body_buf)
+            .await
+            .unwrap();
 
         assert_eq!(b"HELLO WORLD", &body_buf[..len]);
         assert!(conn.is_exhausted());
@@ -607,9 +631,15 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Length: 52\r\n\r\nHELLO WORLD this is some longer response for testing",
         );
         let mut header_buf = [0; 40];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
-        let body = response.body().read_to_end().await.expect_err("Failure expected");
+        let body = response
+            .body()
+            .read_to_end()
+            .await
+            .expect_err("Failure expected");
 
         match body {
             Error::BufferTooSmall => {}
@@ -619,9 +649,13 @@ mod tests {
 
     #[tokio::test]
     async fn can_discard_with_content_length() {
-        let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nHELLO WORLD");
+        let mut conn = FakeSingleReadConnection::new(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nHELLO WORLD",
+        );
         let mut response_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut response_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut response_buf)
+            .await
+            .unwrap();
 
         assert_eq!(11, response.body().discard().await.unwrap());
         assert!(conn.is_exhausted());
@@ -634,7 +668,9 @@ mod tests {
         );
         let mut header_buf = [0; 200];
 
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let error = response.body().read_to_end().await.unwrap_err();
 
@@ -647,10 +683,17 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nHELLO\r\n6\r\n WORLD\r\n0\r\n\r\n",
         );
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let mut body_buf = [0; 200];
-        let len = response.body().reader().read_to_end(&mut body_buf).await.unwrap();
+        let len = response
+            .body()
+            .reader()
+            .read_to_end(&mut body_buf)
+            .await
+            .unwrap();
 
         assert_eq!(b"HELLO WORLD", &body_buf[..len]);
         assert!(conn.is_exhausted());
@@ -663,10 +706,17 @@ mod tests {
         );
         conn.read_length = 100;
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let mut body_buf = [0; 200];
-        let len = response.body().reader().read_to_end(&mut body_buf).await.unwrap();
+        let len = response
+            .body()
+            .reader()
+            .read_to_end(&mut body_buf)
+            .await
+            .unwrap();
 
         assert_eq!(b"HELLO WORLD", &body_buf[..len]);
         assert!(conn.is_exhausted());
@@ -674,12 +724,21 @@ mod tests {
 
     #[tokio::test]
     async fn can_read_with_chunked_encoding_empty_body() {
-        let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+        let mut conn = FakeSingleReadConnection::new(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        );
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let mut body_buf = [0; 200];
-        let len = response.body().reader().read_to_end(&mut body_buf).await.unwrap();
+        let len = response
+            .body()
+            .reader()
+            .read_to_end(&mut body_buf)
+            .await
+            .unwrap();
 
         assert_eq!(0, len);
         assert!(conn.is_exhausted());
@@ -691,7 +750,9 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nB\r\nHELLO WORLD\r\n0\r\n\r\n",
         );
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         assert_eq!(11, response.body().discard().await.unwrap());
         assert!(conn.is_exhausted());
@@ -704,7 +765,9 @@ mod tests {
         );
         conn.read_length = 10;
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let body = response.body().read_to_end().await.unwrap();
 
@@ -719,7 +782,9 @@ mod tests {
         );
         conn.read_length = 10;
         let mut header_buf = [0; 50]; // buffer is long enough to hold the complete response
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let body = response.body().read_to_end().await.unwrap();
 
@@ -731,7 +796,9 @@ mod tests {
     async fn can_read_to_end_of_connection_with_same_buffer() {
         let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\n\r\nHELLO WORLD");
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let body = response.body().read_to_end().await.unwrap();
 
@@ -743,10 +810,17 @@ mod tests {
     async fn can_read_to_end_of_connection_to_other_buffer() {
         let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\n\r\nHELLO WORLD");
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         let mut body_buf = [0; 200];
-        let len = response.body().reader().read_to_end(&mut body_buf).await.unwrap();
+        let len = response
+            .body()
+            .reader()
+            .read_to_end(&mut body_buf)
+            .await
+            .unwrap();
 
         assert_eq!(b"HELLO WORLD", &body_buf[..len]);
         assert!(conn.is_exhausted());
@@ -756,7 +830,9 @@ mod tests {
     async fn can_discard_to_end_of_connection() {
         let mut conn = FakeSingleReadConnection::new(b"HTTP/1.1 200 OK\r\n\r\nHELLO WORLD");
         let mut header_buf = [0; 200];
-        let response = Response::read(&mut conn, Method::GET, &mut header_buf).await.unwrap();
+        let response = Response::read(&mut conn, Method::GET, &mut header_buf)
+            .await
+            .unwrap();
 
         assert_eq!(11, response.body().discard().await.unwrap());
         assert!(conn.is_exhausted());
@@ -766,7 +842,8 @@ mod tests {
     async fn chunked_body_reader_can_read_with_large_buffer() {
         let mut raw_body = b"1\r\nX\r\n10\r\nYYYYYYYYYYYYYYYY\r\n0\r\n\r\n".as_slice();
         let mut read_buffer = [0; 128];
-        let mut reader = ChunkedBodyReader::new(BufferingReader::new(&mut read_buffer, 0, &mut raw_body));
+        let mut reader =
+            ChunkedBodyReader::new(BufferingReader::new(&mut read_buffer, 0, &mut raw_body));
 
         let mut body = [0; 17];
         reader.read_exact(&mut body).await.unwrap();
@@ -780,7 +857,8 @@ mod tests {
     async fn chunked_body_reader_can_read_with_tiny_buffer() {
         let mut raw_body = b"1\r\nX\r\n10\r\nYYYYYYYYYYYYYYYY\r\n0\r\n\r\n".as_slice();
         let mut read_buffer = [0; 128];
-        let mut reader = ChunkedBodyReader::new(BufferingReader::new(&mut read_buffer, 0, &mut raw_body));
+        let mut reader =
+            ChunkedBodyReader::new(BufferingReader::new(&mut read_buffer, 0, &mut raw_body));
 
         let mut body = heapless::Vec::<u8, 17>::new();
         for _ in 0..17 {
@@ -875,7 +953,8 @@ mod tests {
         assert_eq!(Status::Unknown, im_a_teapot);
 
         // Converting Status::Unknown back to a StatusCode will fail
-        <Status as TryInto<StatusCode>>::try_into(Status::Unknown).expect_err("Status::Unknown conversion should fail");
+        <Status as TryInto<StatusCode>>::try_into(Status::Unknown)
+            .expect_err("Status::Unknown conversion should fail");
         <Status as TryInto<StatusCode>>::try_into(StatusCode(418).into())
             .expect_err("Status::Unknown conversion should fail");
     }

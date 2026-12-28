@@ -138,7 +138,7 @@ async fn main(spawner: Spawner) -> ! {
         Err(_) => {
             error!("DHCP timed out after 30s; entering deep sleep to retry later");
             lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
-            lpwr.sleep_deep(RtcSleepConfig::deep());
+            lpwr.sleep_deep(deep_sleep_config());
         }
     }
 
@@ -162,8 +162,20 @@ async fn main(spawner: Spawner) -> ! {
     }
 }
 
-/// Wake up every hour to check whether the public IP changed.
-const WAKE_INTERVAL: HalDuration = HalDuration::from_secs(60 * 60);
+/// Deep-sleep interval between public IP checks (configurable via
+/// `WAKE_INTERVAL_SECS` in `.cargo/config.toml` or the environment).
+const WAKE_INTERVAL: HalDuration = HalDuration::from_secs(config::WAKE_INTERVAL_SECS);
+
+/// Deep-sleep configuration that preserves RTC fast memory.
+///
+/// `RtcSleepConfig::deep()` powers down RTC fast memory by default, which
+/// erases `SAVED_PUBLIC_IP` across deep sleep and makes every wake look like a
+/// cold boot. Keep that memory powered so the saved IP actually survives.
+fn deep_sleep_config() -> RtcSleepConfig {
+    let mut cfg = RtcSleepConfig::deep();
+    cfg.set_rtc_fastmem_pd_en(false);
+    cfg
+}
 
 /// Last public IP reported to Telegram. Lives in RTC fast memory so it survives
 /// deep sleep; it is zeroed on a cold boot.
@@ -278,7 +290,7 @@ async fn report_ip(
     let Some(ip) = ip else {
         error!("Could not fetch the public IP; retrying after deep sleep");
         lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
-        lpwr.sleep_deep(RtcSleepConfig::deep());
+        lpwr.sleep_deep(deep_sleep_config());
     };
 
     info!("Public IP: {ip}");
@@ -335,9 +347,9 @@ async fn report_ip(
         }
     }
 
-    info!("Entering deep sleep for 1 hour");
+    info!("Entering deep sleep for {}s", config::WAKE_INTERVAL_SECS);
     lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
-    lpwr.sleep_deep(RtcSleepConfig::deep());
+    lpwr.sleep_deep(deep_sleep_config());
 }
 
 #[allow(

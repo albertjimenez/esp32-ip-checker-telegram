@@ -22,9 +22,10 @@ checks.
 6. Network failures (Wi-Fi connect, IP fetch, Telegram send) are retried a
    bounded number of times; if they still fail, the device goes back to deep
    sleep and retries on the next hourly wake instead of staying awake.
-7. Enters deep sleep and wakes every hour (`WAKE_INTERVAL` in
-   `src/bin/main.rs`) to check again. The saved IP is only updated after a
-   successful Telegram send (or when it already matches the current IP).
+7. Enters deep sleep and wakes every hour (`WAKE_INTERVAL_SECS`, default
+   `3600`, configurable in `.cargo/config.toml` or via an environment variable)
+   to check again. The saved IP is only updated after a successful Telegram
+   send (or when it already matches the current IP).
 8. A panic logs the message and resets the chip so the device recovers on its
    own.
 
@@ -54,10 +55,13 @@ export WIFI_PASSWORD="your-password"
 export TELEGRAM_BOT_TOKEN="123456:ABC..."
 export TELEGRAM_CHAT_ID="123456789"
 export SD_IP_FILE="PUBLICIP.TXT"   # optional, FAT 8.3 name
+export WAKE_INTERVAL_SECS="3600"   # optional, deep-sleep interval in seconds
 ```
 
 These are compiled into the firmware via `env!` in `src/config.rs`.
-`SD_IP_FILE` defaults to `PUBLICIP.TXT` in `.cargo/config.toml`.
+`SD_IP_FILE` defaults to `PUBLICIP.TXT` and `WAKE_INTERVAL_SECS` defaults to
+`3600` in `.cargo/config.toml`. For a quick test, build with a short interval,
+e.g. `WAKE_INTERVAL_SECS=60 cargo run --release`.
 
 ## Build and flash
 
@@ -75,7 +79,7 @@ If flashing fails, put the board in bootloader mode and check the serial port
 - `src/telegram.rs` – Telegram Bot API client (`sendMessage`) with TLS buffers.
 - `src/public_ip.rs` – public IP lookup via `api.ipify.org`.
 - `src/sd_ip.rs` – microSD card initialization and IP file read/write.
-- `src/config.rs` – compile-time credentials and SD file name from environment variables.
+- `src/config.rs` – compile-time credentials, SD file name, and wake interval from environment variables.
 - `certs/root.der` – GoDaddy Root CA G2 (DER), used to verify `api.telegram.org`.
 - `vendor/reqwless` – reqwless pinned copy with the embedded-tls certificate
   buffer raised to 8 KiB (Telegram's certificate chain is larger than 4 KiB).

@@ -23,3 +23,5 @@ TELEGRAM_BOT_TOKEN = { value = "YOUR_BOT_TOKEN", force = false }
 TELEGRAM_CHAT_ID = { value = "YOUR_CHAT_ID", force = false }
 # File on the microSD card (FAT 8.3 name) that stores the last reported IP.
 SD_IP_FILE = { value = "PUBLICIP.TXT", force = false }
+# Deep-sleep interval between public IP checks, in seconds.
+WAKE_INTERVAL_SECS = { value = "3600", force = false }

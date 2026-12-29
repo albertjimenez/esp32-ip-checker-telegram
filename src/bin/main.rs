@@ -226,12 +226,30 @@ async fn save_ip_to_sd(sd_card: &mut Option<sd_ip::SdCard>, ip: &str) {
 }
 
 /// Report the public IP on boot or when it changes, then enter deep sleep.
-#[allow(
-    clippy::large_stack_frames,
-    reason = "task future lives in static task storage; the size is the state machine, not a poll frame"
-)]
+///
+/// The real state machine is boxed on the heap: embassy task storage lives in
+/// `.bss`, and keeping this large future there shrinks the main stack (which
+/// is the memory left after `.bss`) until the TLS handshake overflows it.
 #[embassy_executor::task]
 async fn report_ip(
+    stack: embassy_net::Stack<'static>,
+    lpwr: &'static mut LowPower<'static>,
+    sdhost: SDHOST<'static>,
+    sd_clk: GPIO14<'static>,
+    sd_cmd: GPIO15<'static>,
+    sd_data0: GPIO2<'static>,
+) {
+    alloc::boxed::Box::pin(report_ip_inner(
+        stack, lpwr, sdhost, sd_clk, sd_cmd, sd_data0,
+    ))
+    .await;
+}
+
+#[allow(
+    clippy::large_stack_frames,
+    reason = "the task future is boxed on the heap; the poll frame depth is driven by TLS"
+)]
+async fn report_ip_inner(
     stack: embassy_net::Stack<'static>,
     lpwr: &'static mut LowPower<'static>,
     sdhost: SDHOST<'static>,

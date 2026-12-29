@@ -117,4 +117,11 @@ If flashing fails, put the board in bootloader mode and check the serial port
 
 ## License
 
-MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+This project is licensed under the [MIT + No Capture License (MITNC-1.1)](LICENSE),
+a source-available license that grants MIT-style rights to everyone except
+Excluded Parties (entities that train on public works while restricting public
+research access or VIP-gating frontier models). See `LICENSE` and
+`THIRD_PARTY_NOTICES.md`. Third-party components remain under their own
+licenses.

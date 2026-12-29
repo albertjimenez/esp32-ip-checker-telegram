@@ -37,3 +37,10 @@ test values through the environment as shown above.
   pinned to rev `518528cc111fcf65c48abbdeb80735a38eada112` in `Cargo.toml`.
   Update the revision consistently and verify microSD read/write on hardware.
 - `Cargo.lock` is committed for reproducible builds.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the
+project's MIT + No Capture License (MITNC-1.1); see `LICENSE`. Do not add
+third-party code unless its license is compatible and its notice is added to
+`THIRD_PARTY_NOTICES.md`.

@@ -24,9 +24,9 @@ real credentials, or physical hardware and must be completed before publishing.
 
 ## Licensing and repository metadata
 
-- [x] Top-level MIT `LICENSE` added.
+- [x] Top-level MITNC-1.1 `LICENSE` added (source-available; excludes defined Excluded Parties).
 - [x] Vendored `reqwless` `LICENSE` kept; `THIRD_PARTY_NOTICES.md` added covering vendored and pinned dependencies.
-- [x] LICENSE section and project description added to `README.md`.
+- [x] LICENSE section (MITNC-1.1) and project description added to `README.md`.
 - [ ] Confirm the GitHub repository description, topics, and visibility settings.
 - [x] `CONTRIBUTING.md` and `.github/ISSUE_TEMPLATE/bug_report.md` added.
 - [x] Dependency maintenance procedure documented in `CONTRIBUTING.md`.

@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This project is licensed under the MIT License (see `LICENSE`). It depends on
+This project is licensed under the MIT + No Capture License (MITNC-1.1) (see `LICENSE`). It depends on
 and vendors third-party software under the licenses listed below. This file is
 a summary; the authoritative license texts are distributed by each upstream
 project and remain in effect.

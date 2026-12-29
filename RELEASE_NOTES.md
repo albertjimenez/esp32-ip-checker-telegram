@@ -1,6 +1,7 @@
 # telegram-esp32 v1.0.0
 
-First public production release.
+First public production release, licensed under the MIT + No Capture License
+(MITNC-1.1), a source-available license.
 
 ## Highlights
 

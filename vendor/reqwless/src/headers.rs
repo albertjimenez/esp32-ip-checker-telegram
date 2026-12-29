@@ -1,6 +1,5 @@
 /// HTTP content types
 #[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ContentType {
     TextHtml,
     TextPlain,
@@ -35,7 +34,6 @@ impl ContentType {
 
 /// Transfer encoding
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum TransferEncoding {
     Chunked,
     Compress,
@@ -70,7 +68,6 @@ impl TransferEncoding {
 
 /// Keep-alive header
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct KeepAlive {
     timeout: Option<u8>,
     max: Option<u8>,

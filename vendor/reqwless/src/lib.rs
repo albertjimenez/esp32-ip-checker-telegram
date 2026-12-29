@@ -16,7 +16,6 @@ pub mod response;
 
 /// Errors that can be returned by this library.
 #[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// An error with DNS (it's always DNS)
     Dns,
@@ -29,9 +28,6 @@ pub enum Error {
     /// Tls Error
     #[cfg(feature = "embedded-tls")]
     Tls(embedded_tls::TlsError),
-    /// Tls Error
-    #[cfg(feature = "mbedtls-rs")]
-    Tls(mbedtls_rs::SessionError),
     /// The provided buffer is too small
     BufferTooSmall,
     /// The request is already sent
@@ -78,17 +74,6 @@ impl<E: embedded_io::Error> From<ReadExactError<E>> for Error {
 #[cfg(feature = "embedded-tls")]
 impl From<embedded_tls::TlsError> for Error {
     fn from(e: embedded_tls::TlsError) -> Error {
-        Error::Tls(e)
-    }
-}
-
-/// Re-export those members since they're used for [client::TlsConfig].
-#[cfg(feature = "mbedtls-rs")]
-pub use mbedtls_rs::{Certificate, Credentials, TlsReference, TlsVersion, X509};
-
-#[cfg(feature = "mbedtls-rs")]
-impl From<mbedtls_rs::SessionError> for Error {
-    fn from(e: mbedtls_rs::SessionError) -> Error {
         Error::Tls(e)
     }
 }

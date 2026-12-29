@@ -257,7 +257,6 @@ where
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 /// HTTP request methods
 pub enum Method {
     /// GET

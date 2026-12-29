@@ -14,7 +14,6 @@ mod fixed_length;
 
 /// Type representing a parsed HTTP response.
 #[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Response<'resp, 'buf, C>
 where
     C: Read,
@@ -403,7 +402,6 @@ where
 
 /// An HTTP status code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct StatusCode(pub u16);
 
 impl From<u16> for StatusCode {
@@ -438,7 +436,6 @@ impl PartialEq<Status> for StatusCode {
 
 /// Enumeration of well-known HTTP status codes
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Status {
     Ok = 200,
     Created = 201,

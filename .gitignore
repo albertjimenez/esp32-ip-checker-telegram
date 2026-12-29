@@ -27,3 +27,9 @@ opencode.jsonc
 
 # JetBrains
 .idea/
+
+# Video project: only commit the rendered explainer video
+video/*
+!video/out/
+video/out/*
+!video/out/telegram-esp32-explainer.mp4

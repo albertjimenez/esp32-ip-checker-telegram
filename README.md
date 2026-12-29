@@ -4,6 +4,14 @@ ESP32 firmware that wakes hourly, checks whether its public IP changed, and
 reports changes to a Telegram chat/channel. It returns to deep sleep between
 checks.
 
+## Video
+
+Watch the 94-second explainer: [video/out/telegram-esp32-explainer.mp4](video/out/telegram-esp32-explainer.mp4)
+
+<video controls width="100%" src="video/out/telegram-esp32-explainer.mp4">
+  <a href="video/out/telegram-esp32-explainer.mp4">Download the telegram-esp32 explainer video</a>
+</video>
+
 ## How it works
 
 1. Connects to Wi-Fi as a station and gets an address via DHCP (30-second

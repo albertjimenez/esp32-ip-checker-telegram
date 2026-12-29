@@ -11,11 +11,15 @@ checks.
 2. Reads the last reported IP from the microSD card (`SD_IP_FILE`, default
    `PUBLICIP.TXT`). If the card is missing, unreadable, or the file does not
    exist, falls back to the IP kept in RTC memory across deep sleep.
-3. Fetches the public IP over HTTP from `http://api.ipify.org`.
+3. Fetches the public IP over HTTPS from `https://api.ipify.org`, verifying
+   the server against the GlobalSign root CA in
+   `certs/globalsign_root_ca.der`.
 4. Compares the IP with the saved one. On a cold boot (no saved IP) or when the
    IP changes, sends a Telegram message via the Bot API over HTTPS (TLS 1.3,
    verified against the GoDaddy G2 root CA in `certs/root.der`). If the IP is
-   unchanged, no message is sent.
+   unchanged, no message is sent. The saved IP is validated as a real IPv4/IPv6
+   address before use, and the RTC record is checksummed and written
+   invalidate-first so a power loss cannot leave a trusted torn value.
 5. When the IP is reported (or is unchanged but the microSD file is missing /
    out of date), stores it in RTC memory and writes it to the microSD card.
    The microSD file is created automatically if it does not exist.
@@ -26,8 +30,12 @@ checks.
    `3600`, configurable in `.cargo/config.toml` or via an environment variable)
    to check again. The saved IP is only updated after a successful Telegram
    send (or when it already matches the current IP).
-8. A panic logs the message and resets the chip so the device recovers on its
-   own.
+8. A panic logs the message and resets the chip. An RTC watchdog is fed every
+   5 seconds and resets the chip after 20 seconds if the executor or a driver
+   wedges, so the device recovers on its own.
+9. If DHCP, the IP lookup, or Telegram fails after bounded retries, the device
+   goes back to deep sleep and retries on the next wake instead of staying
+   awake.
 
 ## microSD card
 
@@ -61,7 +69,11 @@ export SD_IP_FILE="PUBLICIP.TXT"   # optional, FAT 8.3 name
 export WAKE_INTERVAL_SECS="3600"   # optional, deep-sleep interval in seconds
 ```
 
-These are compiled into the firmware via `env!` in `src/config.rs`.
+These are compiled into the firmware via `env!` in `src/config.rs`. The build
+fails at compile time if any credential is empty, is still a `YOUR_...`
+placeholder from `.cargo/config.toml`, or the bot token is missing its
+`<id>:<secret>` colon. Credentials are stored in flash, so treat the device as
+sensitive and reflash over USB serial to rotate them; see `SECURITY.md`.
 `SD_CARD_ENABLED` defaults to `true` (missing/failed cards are ignored and the
 firmware falls back to RTC memory), `SD_IP_FILE` defaults to `PUBLICIP.TXT`,
 and `WAKE_INTERVAL_SECS` defaults to `3600` in `.cargo/config.toml`. Build
@@ -79,13 +91,30 @@ cargo run --release      # builds, flashes and opens the serial monitor
 If flashing fails, put the board in bootloader mode and check the serial port
 (`espflash flash --monitor --chip esp32 -p /dev/cu.usbserial-XXXX target/xtensa-esp32-none-elf/release/telegram-esp32`).
 
+## Security and limitations
+
+- Public-IP lookup and Telegram both use HTTPS with pinned root CAs.
+- `embedded-tls` runs without a wall clock, so certificate expiry dates are
+  not checked at runtime; root CAs must be rotated by rebuilding and reflashing
+  before they expire (see `SECURITY.md`).
+- There is no OTA update or rollback path in v1.0.0; updates require USB
+  serial flashing.
+- Wi-Fi and Telegram credentials are compiled into flash.
+- Report vulnerabilities privately as described in `SECURITY.md`.
+
 ## Layout
 
 - `src/bin/main.rs` – Wi-Fi/DHCP setup, connection tasks, report and deep-sleep loop.
 - `src/telegram.rs` – Telegram Bot API client (`sendMessage`) with TLS buffers.
-- `src/public_ip.rs` – public IP lookup via `api.ipify.org`.
+- `src/public_ip.rs` – public IP lookup via HTTPS `api.ipify.org`.
 - `src/sd_ip.rs` – microSD card initialization and IP file read/write.
 - `src/config.rs` – compile-time credentials, SD file name, and wake interval from environment variables.
 - `certs/root.der` – GoDaddy Root CA G2 (DER), used to verify `api.telegram.org`.
+- `certs/globalsign_root_ca.der` – GlobalSign Root CA (DER), used to verify
+  `api.ipify.org`.
 - `vendor/reqwless` – reqwless pinned copy with the embedded-tls certificate
   buffer raised to 8 KiB (Telegram's certificate chain is larger than 4 KiB).
+
+## License
+
+MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.

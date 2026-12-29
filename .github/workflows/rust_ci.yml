@@ -9,6 +9,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -27,6 +30,12 @@ jobs:
             args: --all -- --check
           - command: clippy
             args: --all-features --workspace -- -D warnings
+    env:
+      # Non-placeholder build-time values so the credential guard passes in CI.
+      WIFI_SSID: ci-test-ssid
+      WIFI_PASSWORD: ci-test-password
+      TELEGRAM_BOT_TOKEN: 123456:ci-test-token
+      TELEGRAM_CHAT_ID: "123456789"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6

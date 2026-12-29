@@ -25,9 +25,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 type TcpState = TcpClientState<1, 1500, 1500>;
 
-const TLS_RX_LEN: usize = 16_640;
-const TLS_TX_LEN: usize = 4096;
-const HTTP_RX_LEN: usize = 4096;
+pub const TLS_RX_LEN: usize = 16_640;
+pub const TLS_TX_LEN: usize = 4096;
+pub const HTTP_RX_LEN: usize = 4096;
 
 // Global static storage keeps the large buffers off both the task stack and
 // the Rust task future. ConstStaticCell puts them in .bss without a stack copy.
@@ -35,6 +35,25 @@ static TLS_RX: ConstStaticCell<[u8; TLS_RX_LEN]> = ConstStaticCell::new([0; TLS_
 static TLS_TX: ConstStaticCell<[u8; TLS_TX_LEN]> = ConstStaticCell::new([0; TLS_TX_LEN]);
 static HTTP_RX: ConstStaticCell<[u8; HTTP_RX_LEN]> = ConstStaticCell::new([0; HTTP_RX_LEN]);
 static TCP_STATE: ConstStaticCell<TcpState> = ConstStaticCell::new(TcpClientState::new());
+
+/// Shared TLS/HTTP buffers reused sequentially by the public-IP lookup and
+/// Telegram client so only one set of large buffers lives in `.bss`.
+pub struct TlsBuffers {
+    pub tls_rx: &'static mut [u8; TLS_RX_LEN],
+    pub tls_tx: &'static mut [u8; TLS_TX_LEN],
+    pub http_rx: &'static mut [u8; HTTP_RX_LEN],
+}
+
+impl TlsBuffers {
+    /// Take the global buffers. Call once per boot/task; panics if reused.
+    pub fn take() -> Self {
+        Self {
+            tls_rx: TLS_RX.take(),
+            tls_tx: TLS_TX.take(),
+            http_rx: HTTP_RX.take(),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum TelegramError {
@@ -52,20 +71,15 @@ impl From<reqwless::Error> for TelegramError {
 pub struct TelegramClient {
     stack: Stack<'static>,
     tcp_state: &'static TcpState,
-    // References to global buffers; keep the struct itself tiny.
-    tls_rx: &'static mut [u8; TLS_RX_LEN],
-    tls_tx: &'static mut [u8; TLS_TX_LEN],
-    http_rx: &'static mut [u8; HTTP_RX_LEN],
+    buffers: TlsBuffers,
 }
 
 impl TelegramClient {
-    pub fn new(stack: Stack<'static>) -> Self {
+    pub fn new(stack: Stack<'static>, buffers: TlsBuffers) -> Self {
         Self {
             stack,
             tcp_state: TCP_STATE.take(),
-            tls_rx: TLS_RX.take(),
-            tls_tx: TLS_TX.take(),
-            http_rx: HTTP_RX.take(),
+            buffers,
         }
     }
 
@@ -91,10 +105,15 @@ impl TelegramClient {
         esp_hal::rng::Rng::new().read(&mut seed_bytes);
         let tls_seed = u64::from_le_bytes(seed_bytes);
 
+        let TlsBuffers {
+            tls_rx,
+            tls_tx,
+            http_rx,
+        } = &mut self.buffers;
         let tls_config = TlsConfig::new(
             tls_seed,
-            &mut self.tls_rx[..],
-            &mut self.tls_tx[..],
+            &mut tls_rx[..],
+            &mut tls_tx[..],
             TlsVerify::Certificate {
                 ca: ROOT_CERT,
                 cert: None,
@@ -123,17 +142,20 @@ impl TelegramClient {
             .body(body.as_bytes())
             .content_type(ContentType::ApplicationJson);
 
-        let response = request.send(&mut self.http_rx[..]).await?;
+        let response = request.send(&mut http_rx[..]).await?;
         let status = response.status.0;
         let resp_body = response.body().read_to_end().await?;
-        let resp_text = core::str::from_utf8(resp_body).unwrap_or("<invalid UTF-8>");
 
         if status != 200 {
-            error!("Telegram API error body: {resp_text}");
+            // Avoid logging the response body: keep logs small and safe to share.
+            error!(
+                "Telegram API returned HTTP {status} ({} byte response)",
+                resp_body.len()
+            );
             return Err(TelegramError::Status(status));
         }
 
-        info!("Telegram response: {resp_text}");
+        info!("Telegram message accepted (HTTP {status})");
         Ok(())
     }
 }

@@ -20,7 +20,7 @@ use esp_hal::{
     peripherals::{GPIO2, GPIO14, GPIO15, SDHOST},
     rng::Rng,
     rtc_cntl::{
-        SocResetReason, reset_reason,
+        Rtc, RwdtStage, SocResetReason, reset_reason,
         sleep::{LowPower, RtcSleepConfig},
         wakeup_cause,
     },
@@ -40,7 +40,7 @@ use telegram_esp32::{
     config, mk_static,
     public_ip::{self, TcpState as IpPublicTcpState},
     sd_ip,
-    telegram::TelegramClient,
+    telegram::{TelegramClient, TlsBuffers},
 };
 
 #[panic_handler]
@@ -86,6 +86,15 @@ async fn main(spawner: Spawner) -> ! {
         "Reset reason: {reset:?}, wakeup cause: {:?}",
         wakeup_cause()
     );
+
+    // Hardware recovery: if the executor or a driver wedges for more than 20 s,
+    // the RTC watchdog resets the chip so it retries on its own.
+    let rtc = Rtc::new(peripherals.RTC_TIMER);
+    let mut rwdt = rtc.rwdt;
+    rwdt.enable();
+    rwdt.set_timeout(RwdtStage::Stage0, HalDuration::from_secs(20));
+    rwdt.feed();
+    spawner.spawn(watchdog(rwdt).unwrap());
 
     // Needed later to put the chip into deep sleep after reporting.
     let lpwr = mk_static!(LowPower<'static>, LowPower::new(peripherals.LPWR));
@@ -179,17 +188,71 @@ fn deep_sleep_config() -> RtcSleepConfig {
 
 /// Last public IP reported to Telegram. Lives in RTC fast memory so it survives
 /// deep sleep; it is zeroed on a cold boot.
+///
+/// Record layout: `[magic, len, crc8, data; SAVED_IP_LEN]`. `magic` is cleared
+/// before the data is updated and written last, and `crc8` is validated on
+/// load, so a power loss mid-write cannot leave a trusted torn value.
 const SAVED_IP_LEN: usize = 64;
+const SAVED_IP_MAGIC: u8 = 0xA5;
+const SAVED_IP_MAGIC_IDX: usize = 0;
+const SAVED_IP_LEN_IDX: usize = 1;
+const SAVED_IP_CRC_IDX: usize = 2;
+const SAVED_IP_DATA_IDX: usize = 3;
+const SAVED_IP_RECORD_LEN: usize = SAVED_IP_DATA_IDX + SAVED_IP_LEN;
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
-static SAVED_PUBLIC_IP: [AtomicU8; SAVED_IP_LEN] = [const { AtomicU8::new(0) }; SAVED_IP_LEN];
+static SAVED_PUBLIC_IP: [AtomicU8; SAVED_IP_RECORD_LEN] =
+    [const { AtomicU8::new(0) }; SAVED_IP_RECORD_LEN];
 
-/// Copies the persisted IP into `buf`; returns `None` on a cold boot (empty).
-fn load_saved_ip(buf: &mut [u8; SAVED_IP_LEN]) -> Option<&str> {
-    for (dst, src) in buf.iter_mut().zip(SAVED_PUBLIC_IP.iter()) {
-        *dst = src.load(Ordering::Relaxed);
+fn crc8(bytes: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &byte in bytes {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
     }
-    let len = buf.iter().position(|&b| b == 0)?;
-    core::str::from_utf8(&buf[..len]).ok()
+    crc
+}
+
+fn load_byte(index: usize) -> u8 {
+    SAVED_PUBLIC_IP[index].load(Ordering::Relaxed)
+}
+
+/// Copies the persisted IP into `buf`; returns `None` on a cold boot (empty),
+/// invalid data, or a failed integrity check.
+fn load_saved_ip(buf: &mut [u8; SAVED_IP_LEN]) -> Option<&str> {
+    let magic = load_byte(SAVED_IP_MAGIC_IDX);
+    if magic != SAVED_IP_MAGIC {
+        if magic != 0 {
+            warn!("Ignoring RTC saved IP with invalid header");
+        }
+        return None;
+    }
+
+    let len = load_byte(SAVED_IP_LEN_IDX) as usize;
+    if len == 0 || len >= SAVED_IP_LEN {
+        warn!("Ignoring RTC saved IP with invalid length");
+        return None;
+    }
+
+    for (i, dst) in buf.iter_mut().enumerate().take(len) {
+        *dst = load_byte(SAVED_IP_DATA_IDX + i);
+    }
+    if crc8(&buf[..len]) != load_byte(SAVED_IP_CRC_IDX) {
+        warn!("Ignoring RTC saved IP with bad checksum");
+        return None;
+    }
+
+    let text = core::str::from_utf8(&buf[..len]).ok()?;
+    if !public_ip::is_valid_ip(text) {
+        warn!("Ignoring invalid RTC saved IP");
+        return None;
+    }
+    Some(text)
 }
 
 fn save_ip(ip: &str) {
@@ -198,10 +261,15 @@ fn save_ip(ip: &str) {
         error!("IP address too long to persist; not saving");
         return;
     }
-    for (i, slot) in SAVED_PUBLIC_IP.iter().enumerate() {
-        let byte = bytes.get(i).copied().unwrap_or(0);
-        slot.store(byte, Ordering::Relaxed);
+
+    // Invalidate first, then write payload/length/checksum, then magic last.
+    SAVED_PUBLIC_IP[SAVED_IP_MAGIC_IDX].store(0, Ordering::Relaxed);
+    for (i, slot) in SAVED_PUBLIC_IP.iter().skip(SAVED_IP_DATA_IDX).enumerate() {
+        slot.store(bytes.get(i).copied().unwrap_or(0), Ordering::Relaxed);
     }
+    SAVED_PUBLIC_IP[SAVED_IP_LEN_IDX].store(bytes.len() as u8, Ordering::Relaxed);
+    SAVED_PUBLIC_IP[SAVED_IP_CRC_IDX].store(crc8(bytes), Ordering::Relaxed);
+    SAVED_PUBLIC_IP[SAVED_IP_MAGIC_IDX].store(SAVED_IP_MAGIC, Ordering::Relaxed);
 }
 
 /// Maximum attempts per network operation before giving up and deep-sleeping
@@ -257,8 +325,8 @@ async fn report_ip_inner(
     sd_cmd: GPIO15<'static>,
     sd_data0: GPIO2<'static>,
 ) {
-    let mut telegram = TelegramClient::new(stack);
     let ip_tcp_state = IP_TCP_STATE.take();
+    let mut tls_buffers = TlsBuffers::take();
 
     // The microSD card is optional. Skip it entirely when disabled at build
     // time, and if it is missing or fails, fall back to the RTC-persisted IP.
@@ -297,7 +365,7 @@ async fn report_ip_inner(
     let mut ip = None;
     for attempt in 1..=MAX_NETWORK_ATTEMPTS {
         info!("Fetching public IP (attempt {attempt})...");
-        match public_ip::fetch(stack, ip_tcp_state).await {
+        match public_ip::fetch(stack, ip_tcp_state, &mut tls_buffers).await {
             Ok(found) => {
                 ip = Some(found);
                 break;
@@ -356,7 +424,9 @@ async fn report_ip_inner(
             None => format!("ESP32 powered on. Public IP: {ip}"),
         };
 
-        // Send the message, retrying a bounded number of times.
+        // Send the message, retrying a bounded number of times. Reuse the
+        // same TLS buffers that were used for the public-IP lookup.
+        let mut telegram = TelegramClient::new(stack, tls_buffers);
         let mut sent = false;
         for attempt in 1..=MAX_NETWORK_ATTEMPTS {
             match telegram.send_message(&message).await {
@@ -385,6 +455,14 @@ async fn report_ip_inner(
     info!("Entering deep sleep for {}s", config::WAKE_INTERVAL_SECS);
     lpwr.set_wakeup_deadline(HalInstant::now() + WAKE_INTERVAL);
     lpwr.sleep_deep(deep_sleep_config());
+}
+
+#[embassy_executor::task]
+async fn watchdog(mut rwdt: esp_hal::rtc_cntl::Rwdt) {
+    loop {
+        rwdt.feed();
+        Timer::after(Duration::from_secs(5)).await;
+    }
 }
 
 #[allow(

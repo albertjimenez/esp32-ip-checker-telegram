@@ -1,0 +1,39 @@
+# Contributing
+
+Thanks for considering a contribution. Please keep changes focused and
+embedded-friendly (`#![no_std]`, ESP32, `alloc` enabled).
+
+## Development checks
+
+```sh
+source ~/export-esp.sh
+export WIFI_SSID=dev-wifi WIFI_PASSWORD=dev-password \
+  TELEGRAM_BOT_TOKEN=123456:dev-token TELEGRAM_CHAT_ID=123456789
+cargo fmt --all -- --check
+cargo clippy --all-features --workspace -- -D warnings
+cargo build --release
+```
+
+The build deliberately rejects placeholder credentials, so pass non-placeholder
+test values through the environment as shown above.
+
+## Pull requests
+
+- Keep credentials, tokens, and personal chat IDs out of commits, logs, and
+  screenshots.
+- Describe hardware testing performed (board, microSD card presence, boot/sleep
+  behavior) when changing networking, TLS, SD, or deep-sleep code.
+- Update `README.md` and `RELEASE_CHECKLIST.md` when behavior or release steps
+  change.
+
+## Dependency maintenance
+
+- `vendor/reqwless` is based on reqwless 0.14.1 at rev
+  `b761705cc654e6f31bc064183e219aa09b33968a`, with the embedded-tls certificate
+  buffer increased to 8 KiB for Telegram's chain. To update it, replace the
+  vendor tree with the desired upstream revision, reapply that buffer change in
+  `vendor/reqwless/src/client.rs` and `src/telegram.rs`, and run the full checks.
+- `embedded-fatfs`, `embedded-partitions`, and the `block-device-*` patches are
+  pinned to rev `518528cc111fcf65c48abbdeb80735a38eada112` in `Cargo.toml`.
+  Update the revision consistently and verify microSD read/write on hardware.
+- `Cargo.lock` is committed for reproducible builds.

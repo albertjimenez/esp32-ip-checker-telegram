@@ -220,6 +220,10 @@ async fn read_file<IO: ReadWriteSeek>(io: IO) -> Option<String> {
     result
 }
 
+/// Temporary file used while replacing the saved IP. It lives in the same
+/// directory as `SD_IP_FILE` so the final rename is within one filesystem.
+const TMP_IP_FILE: &str = "PUBLICIP.TMP";
+
 async fn write_file<IO: ReadWriteSeek>(io: IO, ip: &str) -> bool {
     let fs = match FileSystem::new(io, FsOptions::new()).await {
         Ok(fs) => fs,
@@ -231,14 +235,22 @@ async fn write_file<IO: ReadWriteSeek>(io: IO, ip: &str) -> bool {
 
     let write_result: Result<(), FsError<IO::Error>> = async {
         let root = fs.root_dir();
-        let mut file = if root.file_exists(config::SD_IP_FILE).await? {
-            root.open_file(config::SD_IP_FILE).await?
-        } else {
-            root.create_file(config::SD_IP_FILE).await?
-        };
-        file.truncate().await?;
-        file.write_all(ip.as_bytes()).await?;
-        file.flush().await
+
+        // Write the complete new value to a temporary file first, then replace
+        // the real file. A power loss while writing leaves the previous valid
+        // file (or no file, which falls back to RTC) rather than a torn IP.
+        if root.file_exists(TMP_IP_FILE).await? {
+            root.remove(TMP_IP_FILE).await?;
+        }
+        {
+            let mut file = root.create_file(TMP_IP_FILE).await?;
+            file.write_all(ip.as_bytes()).await?;
+            file.flush().await?;
+        }
+        if root.file_exists(config::SD_IP_FILE).await? {
+            root.remove(config::SD_IP_FILE).await?;
+        }
+        root.rename(TMP_IP_FILE, &root, config::SD_IP_FILE).await
     }
     .await;
 

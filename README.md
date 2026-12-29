@@ -6,11 +6,11 @@ checks.
 
 ## Video
 
-Watch the 94-second explainer: [video/out/telegram-esp32-explainer.mp4](video/out/telegram-esp32-explainer.mp4)
+Watch the 94-second explainer:
 
-<video controls width="100%" src="video/out/telegram-esp32-explainer.mp4">
-  <a href="video/out/telegram-esp32-explainer.mp4">Download the telegram-esp32 explainer video</a>
-</video>
+https://github.com/user-attachments/assets/1e8495c5-6d18-45cd-85b5-dd623064822a
+
+The MP4 is also stored in the repository: [video/out/telegram-esp32-explainer.mp4](video/out/telegram-esp32-explainer.mp4)
 
 ## How it works
 

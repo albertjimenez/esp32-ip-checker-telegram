@@ -54,6 +54,7 @@ esp-radio = { version = "1.0.0-rc.0", features = [
 reqwless = { path = "vendor/reqwless", default-features = false, features = [
   "embedded-tls",
   "rsa",
+  "p384",
 ] }
 
 critical-section = "1.2.0"

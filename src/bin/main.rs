@@ -263,6 +263,7 @@ async fn report_ip_inner(
     // The microSD card is optional. Skip it entirely when disabled at build
     // time, and if it is missing or fails, fall back to the RTC-persisted IP.
     let mut sd_card = if config::SD_CARD_ENABLED {
+        info!("Initializing microSD card...");
         match SdHostController::new(sdhost, SdConfig::default()) {
             Ok(controller) => {
                 let controller: &'static SdHostController<'static> =
@@ -319,26 +320,37 @@ async fn report_ip_inner(
     info!("Public IP: {ip}");
     let mut saved_buf = [0u8; SAVED_IP_LEN];
     let rtc_saved = load_saved_ip(&mut saved_buf);
-    let previous = match (sd_saved.as_deref(), rtc_saved) {
-        (Some(sd), Some(rtc)) if sd != rtc => {
-            warn!("microSD IP {sd} differs from RTC IP {rtc}; using microSD");
-            Some(sd)
-        }
-        (Some(sd), _) => Some(sd),
-        (None, rtc) => rtc,
-    };
+    let rtc_matches = rtc_saved == Some(ip.as_str());
+    let sd_matches = sd_saved.as_deref() == Some(ip.as_str());
 
-    if previous == Some(ip.as_str()) {
+    // If either store already knows this IP, suppress the notification. This
+    // also prevents duplicate alerts when one store failed to update on an
+    // earlier wake (for example a missing or write-protected microSD card).
+    if rtc_matches || sd_matches {
+        if rtc_saved != Some(ip.as_str()) {
+            info!("RTC IP out of date; updating from microSD/current IP");
+        }
+        if sd_saved.as_deref() != Some(ip.as_str()) {
+            info!("microSD IP out of date; updating to current IP");
+        }
         info!("Public IP unchanged ({ip}); skipping Telegram");
         // Keep both stores in sync, e.g. create the microSD file on the first
         // boot where it is missing even if the IP itself has not changed.
-        if rtc_saved != Some(ip.as_str()) {
+        if !rtc_matches {
             save_ip(&ip);
         }
-        if sd_saved.as_deref() != Some(ip.as_str()) && sd_card.is_some() {
+        if !sd_matches && sd_card.is_some() {
             save_ip_to_sd(&mut sd_card, &ip).await;
         }
     } else {
+        let previous = match (sd_saved.as_deref(), rtc_saved) {
+            (Some(sd), Some(rtc)) if sd != rtc => {
+                warn!("microSD IP {sd} differs from RTC IP {rtc}; using microSD");
+                Some(sd)
+            }
+            (Some(sd), _) => Some(sd),
+            (None, rtc) => rtc,
+        };
         let message = match previous {
             Some(old) => format!("ESP32 public IP changed: {old} -> {ip}"),
             None => format!("ESP32 powered on. Public IP: {ip}"),

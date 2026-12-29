@@ -26,4 +26,4 @@ SD_CARD_ENABLED = { value = "true", force = false }
 # File on the microSD card (FAT 8.3 name) that stores the last reported IP.
 SD_IP_FILE = { value = "PUBLICIP.TXT", force = false }
 # Deep-sleep interval between public IP checks, in seconds.
-WAKE_INTERVAL_SECS = { value = "30", force = false }
+WAKE_INTERVAL_SECS = { value = "3600", force = false }

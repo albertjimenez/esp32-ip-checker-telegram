@@ -6,9 +6,11 @@
 //! ```sh
 //! WIFI_SSID=my-wifi WIFI_PASSWORD=secret \
 //! TELEGRAM_BOT_TOKEN=123:abc TELEGRAM_CHAT_ID=456 \
-//! SD_CARD_ENABLED=false SD_IP_FILE=PUBLICIP.TXT WAKE_INTERVAL_SECS=3600 \
-//! cargo run --release
+//! WAKE_INTERVAL_SECS=3600 cargo run --release
 //! ```
+//!
+//! microSD support is a Cargo feature (`sd-card`), disabled by default:
+//! `SD_IP_FILE` is only read when building with `--features sd-card`.
 
 pub const WIFI_SSID: &str = env!("WIFI_SSID");
 pub const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
@@ -86,36 +88,11 @@ const _: () = assert!(
     "TELEGRAM_CHAT_ID is empty or still a placeholder; set it via the environment or .cargo/config.toml"
 );
 
-/// Whether to try to use the microSD card at all. When `false`, the firmware
-/// skips SD initialization and relies solely on RTC memory.
-pub const SD_CARD_ENABLED: bool = parse_bool(env!("SD_CARD_ENABLED"));
-
 /// Name of the file on the microSD card that holds the last reported IP.
 /// Must be a FAT 8.3 filename (the filesystem is built without LFN support).
+/// Only used when the `sd-card` Cargo feature is enabled.
+#[cfg(feature = "sd-card")]
 pub const SD_IP_FILE: &str = env!("SD_IP_FILE");
-
-/// Parse `true`/`false` at compile time so an invalid value fails the build.
-const fn parse_bool(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() == 4
-        && bytes[0] == b't'
-        && bytes[1] == b'r'
-        && bytes[2] == b'u'
-        && bytes[3] == b'e'
-    {
-        true
-    } else if bytes.len() == 5
-        && bytes[0] == b'f'
-        && bytes[1] == b'a'
-        && bytes[2] == b'l'
-        && bytes[3] == b's'
-        && bytes[4] == b'e'
-    {
-        false
-    } else {
-        panic!("expected `true` or `false`")
-    }
-}
 
 /// Deep-sleep interval between public IP checks, in seconds. Defaults to one
 /// hour and can be overridden at build time with `WAKE_INTERVAL_SECS`.

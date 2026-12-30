@@ -17,17 +17,20 @@ use embassy_net::{Runner, StackResources};
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::{
     clock::CpuClock,
-    peripherals::{GPIO2, GPIO14, GPIO15, SDHOST},
     rng::Rng,
     rtc_cntl::{
         Rtc, RwdtStage, SocResetReason, reset_reason,
         sleep::{LowPower, RtcSleepConfig},
         wakeup_cause,
     },
-    sdmmc::{Config as SdConfig, SdHostController},
     system::{Cpu, software_reset},
     time::{Duration as HalDuration, Instant as HalInstant},
     timer::timg::TimerGroup,
+};
+#[cfg(feature = "sd-card")]
+use esp_hal::{
+    peripherals::{GPIO2, GPIO14, GPIO15, SDHOST},
+    sdmmc::{Config as SdConfig, SdHostController},
 };
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config, ControllerConfig, Interface, WifiController,
@@ -36,10 +39,11 @@ use esp_radio::wifi::{
 use log::{error, info, warn};
 use portable_atomic::{AtomicU8, Ordering};
 use static_cell::ConstStaticCell;
+#[cfg(feature = "sd-card")]
+use telegram_esp32::sd_ip;
 use telegram_esp32::{
     config, mk_static,
     public_ip::{self, TcpState as IpPublicTcpState},
-    sd_ip,
     telegram::{TelegramClient, TlsBuffers},
 };
 
@@ -153,6 +157,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // Run the TLS-heavy report in its own task so its large future lives in
     // task storage instead of on the main task's 8 KiB stack.
+    #[cfg(feature = "sd-card")]
     spawner.spawn(
         report_ip(
             stack,
@@ -164,6 +169,8 @@ async fn main(spawner: Spawner) -> ! {
         )
         .unwrap(),
     );
+    #[cfg(not(feature = "sd-card"))]
+    spawner.spawn(report_ip(stack, lpwr).unwrap());
 
     // Nothing else to do; keep the executor and network tasks alive.
     loop {
@@ -282,6 +289,7 @@ static IP_TCP_STATE: ConstStaticCell<IpPublicTcpState> =
 
 /// Persist the IP to the microSD card if the card was initialized. Failures
 /// are logged but do not prevent RTC persistence or deep sleep.
+#[cfg(feature = "sd-card")]
 async fn save_ip_to_sd(sd_card: &mut Option<sd_ip::SdCard>, ip: &str) {
     let Some(card) = sd_card.as_mut() else {
         return;
@@ -302,15 +310,16 @@ async fn save_ip_to_sd(sd_card: &mut Option<sd_ip::SdCard>, ip: &str) {
 async fn report_ip(
     stack: embassy_net::Stack<'static>,
     lpwr: &'static mut LowPower<'static>,
-    sdhost: SDHOST<'static>,
-    sd_clk: GPIO14<'static>,
-    sd_cmd: GPIO15<'static>,
-    sd_data0: GPIO2<'static>,
+    #[cfg(feature = "sd-card")] sdhost: SDHOST<'static>,
+    #[cfg(feature = "sd-card")] sd_clk: GPIO14<'static>,
+    #[cfg(feature = "sd-card")] sd_cmd: GPIO15<'static>,
+    #[cfg(feature = "sd-card")] sd_data0: GPIO2<'static>,
 ) {
-    alloc::boxed::Box::pin(report_ip_inner(
-        stack, lpwr, sdhost, sd_clk, sd_cmd, sd_data0,
-    ))
-    .await;
+    #[cfg(feature = "sd-card")]
+    let inner = report_ip_inner(stack, lpwr, sdhost, sd_clk, sd_cmd, sd_data0);
+    #[cfg(not(feature = "sd-card"))]
+    let inner = report_ip_inner(stack, lpwr);
+    alloc::boxed::Box::pin(inner).await;
 }
 
 #[allow(
@@ -320,17 +329,18 @@ async fn report_ip(
 async fn report_ip_inner(
     stack: embassy_net::Stack<'static>,
     lpwr: &'static mut LowPower<'static>,
-    sdhost: SDHOST<'static>,
-    sd_clk: GPIO14<'static>,
-    sd_cmd: GPIO15<'static>,
-    sd_data0: GPIO2<'static>,
+    #[cfg(feature = "sd-card")] sdhost: SDHOST<'static>,
+    #[cfg(feature = "sd-card")] sd_clk: GPIO14<'static>,
+    #[cfg(feature = "sd-card")] sd_cmd: GPIO15<'static>,
+    #[cfg(feature = "sd-card")] sd_data0: GPIO2<'static>,
 ) {
     let ip_tcp_state = IP_TCP_STATE.take();
     let mut tls_buffers = TlsBuffers::take();
 
-    // The microSD card is optional. Skip it entirely when disabled at build
-    // time, and if it is missing or fails, fall back to the RTC-persisted IP.
-    let mut sd_card = if config::SD_CARD_ENABLED {
+    // The microSD card is optional and only compiled in with the `sd-card`
+    // feature. If it is missing or fails, fall back to the RTC-persisted IP.
+    #[cfg(feature = "sd-card")]
+    let mut sd_card = {
         info!("Initializing microSD card...");
         match SdHostController::new(sdhost, SdConfig::default()) {
             Ok(controller) => {
@@ -343,13 +353,11 @@ async fn report_ip_inner(
                 None
             }
         }
-    } else {
-        info!("microSD support disabled; using RTC memory only");
-        None
     };
 
     // The card is the source of truth across power cycles; RTC memory is the
     // fallback when it is absent or unreadable.
+    #[cfg(feature = "sd-card")]
     let sd_saved = match sd_card.as_mut() {
         Some(card) => match with_timeout(sd_ip::SD_TIMEOUT, sd_ip::read_ip(card)).await {
             Ok(ip) => ip,
@@ -389,7 +397,10 @@ async fn report_ip_inner(
     let mut saved_buf = [0u8; SAVED_IP_LEN];
     let rtc_saved = load_saved_ip(&mut saved_buf);
     let rtc_matches = rtc_saved == Some(ip.as_str());
+    #[cfg(feature = "sd-card")]
     let sd_matches = sd_saved.as_deref() == Some(ip.as_str());
+    #[cfg(not(feature = "sd-card"))]
+    let sd_matches = false;
 
     // If either store already knows this IP, suppress the notification. This
     // also prevents duplicate alerts when one store failed to update on an
@@ -398,6 +409,7 @@ async fn report_ip_inner(
         if rtc_saved != Some(ip.as_str()) {
             info!("RTC IP out of date; updating from microSD/current IP");
         }
+        #[cfg(feature = "sd-card")]
         if sd_saved.as_deref() != Some(ip.as_str()) {
             info!("microSD IP out of date; updating to current IP");
         }
@@ -407,10 +419,12 @@ async fn report_ip_inner(
         if !rtc_matches {
             save_ip(&ip);
         }
+        #[cfg(feature = "sd-card")]
         if !sd_matches && sd_card.is_some() {
             save_ip_to_sd(&mut sd_card, &ip).await;
         }
     } else {
+        #[cfg(feature = "sd-card")]
         let previous = match (sd_saved.as_deref(), rtc_saved) {
             (Some(sd), Some(rtc)) if sd != rtc => {
                 warn!("microSD IP {sd} differs from RTC IP {rtc}; using microSD");
@@ -419,6 +433,8 @@ async fn report_ip_inner(
             (Some(sd), _) => Some(sd),
             (None, rtc) => rtc,
         };
+        #[cfg(not(feature = "sd-card"))]
+        let previous = rtc_saved;
         let message = match previous {
             Some(old) => format!("ESP32 public IP changed: {old} -> {ip}"),
             None => format!("ESP32 powered on. Public IP: {ip}"),
@@ -445,6 +461,7 @@ async fn report_ip_inner(
 
         if sent {
             save_ip(&ip);
+            #[cfg(feature = "sd-card")]
             save_ip_to_sd(&mut sd_card, &ip).await;
             info!("Public IP reported to Telegram");
         } else {

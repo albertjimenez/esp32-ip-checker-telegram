@@ -55,11 +55,36 @@ impl TlsBuffers {
     }
 }
 
-#[derive(Debug)]
 pub enum TelegramError {
     Http(reqwless::Error),
     Status(u16),
     Timeout,
+}
+
+/// Map reqwless errors to fixed labels so formatting/logging an error can
+/// never include request URLs, headers, or the bot token.
+fn http_error_kind(e: &reqwless::Error) -> &'static str {
+    match e {
+        reqwless::Error::Dns => "dns",
+        reqwless::Error::Network(_) => "network",
+        reqwless::Error::Codec => "codec",
+        reqwless::Error::InvalidUrl(_) => "invalid-url",
+        reqwless::Error::Tls(_) => "tls",
+        reqwless::Error::BufferTooSmall => "buffer-too-small",
+        reqwless::Error::AlreadySent => "already-sent",
+        reqwless::Error::IncorrectBodyWritten => "incorrect-body-written",
+        reqwless::Error::ConnectionAborted => "connection-aborted",
+    }
+}
+
+impl core::fmt::Debug for TelegramError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Http(e) => f.debug_tuple("Http").field(&http_error_kind(e)).finish(),
+            Self::Status(status) => f.debug_tuple("Status").field(status).finish(),
+            Self::Timeout => f.write_str("Timeout"),
+        }
+    }
 }
 
 impl From<reqwless::Error> for TelegramError {
@@ -127,7 +152,7 @@ impl TelegramClient {
 
         let url = format!(
             "https://api.telegram.org/bot{}/sendMessage",
-            config::TELEGRAM_BOT_TOKEN
+            *config::TELEGRAM_BOT_TOKEN.expose()
         );
         // The message only contains an IP address, so no JSON escaping is needed.
         let body = format!(

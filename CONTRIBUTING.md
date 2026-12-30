@@ -29,7 +29,10 @@ test values through the environment as shown above.
 ## Pull requests
 
 - Keep credentials, tokens, and personal chat IDs out of commits, logs, and
-  screenshots.
+  screenshots. CI runs gitleaks on every push/PR and weekly; run
+  `gitleaks git . --redact` locally before committing if unsure.
+- Pin third-party GitHub Actions to full commit SHAs with a version comment so
+  Dependabot can update them without allowing mutable tags to change code.
 - Describe hardware testing performed (board, microSD card presence, boot/sleep
   behavior) when changing networking, TLS, SD, or deep-sleep code.
 - Update `README.md` and `RELEASE_CHECKLIST.md` when behavior or release steps

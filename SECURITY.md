@@ -16,6 +16,12 @@ are placeholders; the build intentionally fails at compile time if they are
 left unchanged. Real credentials belong in your local shell environment or IDE
 run configuration, never in tracked files.
 
+The Telegram bot token is wrapped in a `Secret` type whose `Debug` output is
+always `<redacted>` and which intentionally has no `Display` implementation.
+Telegram request errors are reduced to fixed error kinds before logging, and
+request URLs/bodies are never logged, so the bot token cannot appear in serial
+logs. CI runs gitleaks over the repository history to catch committed secrets.
+
 Because the credentials live in flash, anyone with physical access to the
 device can extract them. There is no OTA update path in v1.0.0: rotating
 credentials or updating the firmware requires reflashing over USB serial. If a

@@ -7,6 +7,33 @@
 
 use core::net::IpAddr;
 
+/// Wrapper for sensitive values whose `Debug` output is always redacted.
+///
+/// There is intentionally no `Display` implementation, so a secret cannot be
+/// formatted with `{}` by accident. Callers must explicitly call [`expose`].
+///
+/// [`expose`]: Secret::expose
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Secret<T>(T);
+
+impl<T> Secret<T> {
+    pub const fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    /// Borrow the underlying secret. Only call this where the value is needed
+    /// for its actual purpose (for example building the Telegram API URL).
+    pub const fn expose(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> core::fmt::Debug for Secret<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// Validate that `text` is a syntactically valid IPv4 or IPv6 address.
 pub fn is_valid_ip(text: &str) -> bool {
     text.parse::<IpAddr>().is_ok()
@@ -183,7 +210,20 @@ const fn equals_ignore_case(bytes: &[u8], needle: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use std::format;
+
+    #[test]
+    fn secret_debug_never_prints_value() {
+        let token = Secret::new("123456:super-secret-token");
+        let rendered = format!("{token:?}");
+        assert_eq!(rendered, "<redacted>");
+        assert!(!rendered.contains("super-secret-token"));
+        assert!(!rendered.contains("123456"));
+        assert_eq!(*token.expose(), "123456:super-secret-token");
+    }
 
     #[test]
     fn ip_validation_accepts_v4_and_v6() {

@@ -12,11 +12,12 @@
 //! microSD support is a Cargo feature (`sd-card`), disabled by default:
 //! `SD_IP_FILE` is only read when building with `--features sd-card`.
 
-use telegram_esp32_core::{is_placeholder, is_valid_bot_token, parse_u64};
+use telegram_esp32_core::{Secret, is_placeholder, is_valid_bot_token, parse_u64};
 
 pub const WIFI_SSID: &str = env!("WIFI_SSID");
 pub const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
-pub const TELEGRAM_BOT_TOKEN: &str = env!("TELEGRAM_BOT_TOKEN");
+/// Wrapped so accidental `{:?}` logging can never reveal the token.
+pub const TELEGRAM_BOT_TOKEN: Secret<&'static str> = Secret::new(env!("TELEGRAM_BOT_TOKEN"));
 pub const TELEGRAM_CHAT_ID: &str = env!("TELEGRAM_CHAT_ID");
 
 const _: () = assert!(
@@ -28,7 +29,7 @@ const _: () = assert!(
     "WIFI_PASSWORD is empty or still a placeholder; set it via the environment or .cargo/config.toml"
 );
 const _: () = assert!(
-    is_valid_bot_token(TELEGRAM_BOT_TOKEN),
+    is_valid_bot_token(TELEGRAM_BOT_TOKEN.expose()),
     "TELEGRAM_BOT_TOKEN is empty/placeholder or malformed (expected `<id>:<secret>`)"
 );
 const _: () = assert!(

@@ -16,9 +16,10 @@ The MP4 is also stored in the repository: [video/out/telegram-esp32-explainer.mp
 
 1. Connects to Wi-Fi as a station and gets an address via DHCP (30-second
    timeout, then deep-sleeps and retries on the next wake).
-2. Reads the last reported IP from the microSD card (`SD_IP_FILE`, default
-   `PUBLICIP.TXT`). If the card is missing, unreadable, or the file does not
-   exist, falls back to the IP kept in RTC memory across deep sleep.
+2. When built with the optional `sd-card` feature, reads the last reported IP
+   from the microSD card (`SD_IP_FILE`, default `PUBLICIP.TXT`). If the card
+   is missing, unreadable, or the file does not exist — or the feature is not
+   enabled — falls back to the IP kept in RTC memory across deep sleep.
 3. Fetches the public IP over HTTPS from `https://api.ipify.org`, verifying
    the server against the GlobalSign root CA in
    `certs/globalsign_root_ca.der`.
@@ -29,8 +30,9 @@ The MP4 is also stored in the repository: [video/out/telegram-esp32-explainer.mp
    address before use, and the RTC record is checksummed and written
    invalidate-first so a power loss cannot leave a trusted torn value.
 5. When the IP is reported (or is unchanged but the microSD file is missing /
-   out of date), stores it in RTC memory and writes it to the microSD card.
-   The microSD file is created automatically if it does not exist.
+   out of date), stores it in RTC memory and, with the `sd-card` feature
+   enabled, writes it to the microSD card. The microSD file is created
+   automatically if it does not exist.
 6. Network failures (Wi-Fi connect, IP fetch, Telegram send) are retried a
    bounded number of times; if they still fail, the device goes back to deep
    sleep and retries on the next hourly wake instead of staying awake.
@@ -52,10 +54,13 @@ the Freenove ESP32-WROVER microSD wiring: GPIO14 (CLK), GPIO15 (CMD),
 GPIO2 (DATA0). The card must be FAT12/FAT16/FAT32 formatted. Only one small
 text file, named by `SD_IP_FILE`, is read and written; it contains just the
 IP address. The firmware is built without long-filename support, so keep the
-name to a FAT 8.3 filename (for example `PUBLICIP.TXT`). The microSD card is
-entirely optional: set `SD_CARD_ENABLED=false` to skip SD access, or simply
-leave the slot empty — if the card or file cannot be read, the firmware falls
-back to RTC memory and keeps working.
+name to a FAT 8.3 filename (for example `PUBLICIP.TXT`).
+
+microSD support is opt-in at build time via the `sd-card` Cargo feature. It is
+disabled by default, so the SDMMC/FAT dependencies and code are not compiled or
+linked into the final binary unless you build with `--features sd-card`. Even
+when the feature is enabled, the card is optional: leave the slot empty and
+the firmware falls back to RTC memory and keeps working.
 
 ## Configuration
 
@@ -72,8 +77,7 @@ export WIFI_SSID="your-wifi"
 export WIFI_PASSWORD="your-password"
 export TELEGRAM_BOT_TOKEN="123456:ABC..."
 export TELEGRAM_CHAT_ID="123456789"
-export SD_CARD_ENABLED="false"     # optional, skip microSD entirely
-export SD_IP_FILE="PUBLICIP.TXT"   # optional, FAT 8.3 name
+export SD_IP_FILE="PUBLICIP.TXT"   # optional, only with `sd-card` feature
 export WAKE_INTERVAL_SECS="3600"   # optional, deep-sleep interval in seconds
 ```
 
@@ -82,18 +86,18 @@ fails at compile time if any credential is empty, is still a `YOUR_...`
 placeholder from `.cargo/config.toml`, or the bot token is missing its
 `<id>:<secret>` colon. Credentials are stored in flash, so treat the device as
 sensitive and reflash over USB serial to rotate them; see `SECURITY.md`.
-`SD_CARD_ENABLED` defaults to `true` (missing/failed cards are ignored and the
-firmware falls back to RTC memory), `SD_IP_FILE` defaults to `PUBLICIP.TXT`,
-and `WAKE_INTERVAL_SECS` defaults to `3600` in `.cargo/config.toml`. Build
-without a card using `SD_CARD_ENABLED=false cargo run --release`, or for a
-quick test build with a short interval, e.g.
+`SD_IP_FILE` defaults to `PUBLICIP.TXT` and `WAKE_INTERVAL_SECS` defaults to
+`3600` in `.cargo/config.toml`. Build with microSD support using
+`cargo run --release --features sd-card`, or omit the feature for an
+RTC-only build (default). For a quick test build with a short interval, e.g.
 `WAKE_INTERVAL_SECS=60 cargo run --release`.
 
 ## Build and flash
 
 ```sh
 source ~/export-esp.sh   # espup environment (Xtensa toolchain)
-cargo run --release      # builds, flashes and opens the serial monitor
+cargo run --release                  # RTC-only build (no microSD code)
+cargo run --release --features sd-card  # include microSD support
 ```
 
 If flashing fails, put the board in bootloader mode and check the serial port
@@ -115,8 +119,10 @@ If flashing fails, put the board in bootloader mode and check the serial port
 - `src/bin/main.rs` – Wi-Fi/DHCP setup, connection tasks, report and deep-sleep loop.
 - `src/telegram.rs` – Telegram Bot API client (`sendMessage`) with TLS buffers.
 - `src/public_ip.rs` – public IP lookup via HTTPS `api.ipify.org`.
-- `src/sd_ip.rs` – microSD card initialization and IP file read/write.
+- `src/sd_ip.rs` – microSD card initialization and IP file read/write (only compiled with the `sd-card` feature).
 - `src/config.rs` – compile-time credentials, SD file name, and wake interval from environment variables.
+- `crates/core` – pure host-testable logic (IP validation, RTC saved-IP record, config parsing).
+- `scripts/` – certificate checks, default-build feature check, and host test runner.
 - `certs/root.der` – GoDaddy Root CA G2 (DER), used to verify `api.telegram.org`.
 - `certs/globalsign_root_ca.der` – GlobalSign Root CA (DER), used to verify
   `api.ipify.org`.

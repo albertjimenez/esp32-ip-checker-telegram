@@ -1,0 +1,3 @@
+# Pinned trust anchors: file|sha256_fingerprint|expected_subject|host
+globalsign_root_ca.der|EB:D4:10:40:E4:BB:3E:C7:42:C9:E3:81:D3:1E:F2:A4:1A:48:B6:68:5C:96:E7:CE:F3:C1:DF:6C:D4:33:1C:99|CN=GlobalSign Root CA|api.ipify.org
+root.der|45:14:0B:32:47:EB:9C:C8:C5:B4:F0:D7:B5:30:91:F7:32:92:08:9E:6E:5A:63:E2:74:9D:D3:AC:A9:19:8E:DA|CN=Go Daddy Root Certificate Authority - G2|api.telegram.org

@@ -12,7 +12,16 @@ export WIFI_SSID=dev-wifi WIFI_PASSWORD=dev-password \
 cargo fmt --all -- --check
 cargo clippy --all-features --workspace -- -D warnings
 cargo build --release
+cargo build --release --features sd-card
+./scripts/check-default-build.sh
+./scripts/test-core.sh
+./scripts/check-certs.sh
+cargo deny check
 ```
+
+Pure logic (IP validation, RTC saved-IP encoding/decoding, credential and
+config parsing) lives in `crates/core` so it can be unit-tested on the host
+with `./scripts/test-core.sh`.
 
 The build deliberately rejects placeholder credentials, so pass non-placeholder
 test values through the environment as shown above.
@@ -25,6 +34,11 @@ test values through the environment as shown above.
   behavior) when changing networking, TLS, SD, or deep-sleep code.
 - Update `README.md` and `RELEASE_CHECKLIST.md` when behavior or release steps
   change.
+- When changing a pinned root certificate, update `certs/pins.tsv` and the
+  table/procedure in `SECURITY.md`, then run `./scripts/check-certs.sh --live`.
+- Rotate a pinned root before the 90-day expiry warning or when the weekly
+  live-chain check fails; the firmware does not check certificate dates at
+  runtime, but a changed server chain can still cause TLS verification to fail.
 
 ## Dependency maintenance
 

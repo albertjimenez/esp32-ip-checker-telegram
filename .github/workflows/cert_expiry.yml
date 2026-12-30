@@ -1,0 +1,20 @@
+name: Certificate Expiry Check
+
+on:
+  schedule:
+    # Weekly on Monday; catches pinned-root expiry and upstream chain changes.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cert-check:
+    name: Pinned Certificates and Live Chains
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Check pinned certificates and live chains
+        run: ./scripts/check-certs.sh --live

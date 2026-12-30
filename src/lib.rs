@@ -4,6 +4,7 @@ extern crate alloc;
 
 pub mod config;
 pub mod public_ip;
+#[cfg(feature = "sd-card")]
 pub mod sd_ip;
 pub mod telegram;
 

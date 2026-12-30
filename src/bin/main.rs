@@ -17,17 +17,20 @@ use embassy_net::{Runner, StackResources};
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_hal::{
     clock::CpuClock,
-    peripherals::{GPIO2, GPIO14, GPIO15, SDHOST},
     rng::Rng,
     rtc_cntl::{
         Rtc, RwdtStage, SocResetReason, reset_reason,
         sleep::{LowPower, RtcSleepConfig},
         wakeup_cause,
     },
-    sdmmc::{Config as SdConfig, SdHostController},
     system::{Cpu, software_reset},
     time::{Duration as HalDuration, Instant as HalInstant},
     timer::timg::TimerGroup,
+};
+#[cfg(feature = "sd-card")]
+use esp_hal::{
+    peripherals::{GPIO2, GPIO14, GPIO15, SDHOST},
+    sdmmc::{Config as SdConfig, SdHostController},
 };
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config, ControllerConfig, Interface, WifiController,
@@ -36,11 +39,16 @@ use esp_radio::wifi::{
 use log::{error, info, warn};
 use portable_atomic::{AtomicU8, Ordering};
 use static_cell::ConstStaticCell;
+#[cfg(feature = "sd-card")]
+use telegram_esp32::sd_ip;
 use telegram_esp32::{
     config, mk_static,
     public_ip::{self, TcpState as IpPublicTcpState},
-    sd_ip,
     telegram::{TelegramClient, TlsBuffers},
+};
+use telegram_esp32_core::{
+    SAVED_IP_LEN, SAVED_IP_MAGIC, SAVED_IP_MAGIC_IDX, SAVED_IP_RECORD_LEN, SavedIpError,
+    decode_saved_ip, encode_saved_ip,
 };
 
 #[panic_handler]
@@ -153,6 +161,7 @@ async fn main(spawner: Spawner) -> ! {
 
     // Run the TLS-heavy report in its own task so its large future lives in
     // task storage instead of on the main task's 8 KiB stack.
+    #[cfg(feature = "sd-card")]
     spawner.spawn(
         report_ip(
             stack,
@@ -164,6 +173,8 @@ async fn main(spawner: Spawner) -> ! {
         )
         .unwrap(),
     );
+    #[cfg(not(feature = "sd-card"))]
+    spawner.spawn(report_ip(stack, lpwr).unwrap());
 
     // Nothing else to do; keep the executor and network tasks alive.
     loop {
@@ -189,86 +200,67 @@ fn deep_sleep_config() -> RtcSleepConfig {
 /// Last public IP reported to Telegram. Lives in RTC fast memory so it survives
 /// deep sleep; it is zeroed on a cold boot.
 ///
-/// Record layout: `[magic, len, crc8, data; SAVED_IP_LEN]`. `magic` is cleared
-/// before the data is updated and written last, and `crc8` is validated on
-/// load, so a power loss mid-write cannot leave a trusted torn value.
-const SAVED_IP_LEN: usize = 64;
-const SAVED_IP_MAGIC: u8 = 0xA5;
-const SAVED_IP_MAGIC_IDX: usize = 0;
-const SAVED_IP_LEN_IDX: usize = 1;
-const SAVED_IP_CRC_IDX: usize = 2;
-const SAVED_IP_DATA_IDX: usize = 3;
-const SAVED_IP_RECORD_LEN: usize = SAVED_IP_DATA_IDX + SAVED_IP_LEN;
+/// `magic` is cleared before the data is updated and written last, and `crc8`
+/// is validated on load, so a power loss mid-write cannot leave a trusted torn
+/// value. Record encoding/decoding is tested in `telegram-esp32-core`.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static SAVED_PUBLIC_IP: [AtomicU8; SAVED_IP_RECORD_LEN] =
     [const { AtomicU8::new(0) }; SAVED_IP_RECORD_LEN];
 
-fn crc8(bytes: &[u8]) -> u8 {
-    let mut crc = 0u8;
-    for &byte in bytes {
-        crc ^= byte;
-        for _ in 0..8 {
-            crc = if crc & 0x80 != 0 {
-                (crc << 1) ^ 0x07
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
-
-fn load_byte(index: usize) -> u8 {
-    SAVED_PUBLIC_IP[index].load(Ordering::Relaxed)
-}
-
 /// Copies the persisted IP into `buf`; returns `None` on a cold boot (empty),
 /// invalid data, or a failed integrity check.
 fn load_saved_ip(buf: &mut [u8; SAVED_IP_LEN]) -> Option<&str> {
-    let magic = load_byte(SAVED_IP_MAGIC_IDX);
-    if magic != SAVED_IP_MAGIC {
-        if magic != 0 {
-            warn!("Ignoring RTC saved IP with invalid header");
+    let mut record = [0u8; SAVED_IP_RECORD_LEN];
+    for (dst, slot) in record.iter_mut().zip(SAVED_PUBLIC_IP.iter()) {
+        *dst = slot.load(Ordering::Relaxed);
+    }
+
+    match decode_saved_ip(&record, buf) {
+        Ok(text) => Some(text),
+        Err(SavedIpError::BadHeader) => {
+            if record[SAVED_IP_MAGIC_IDX] != 0 {
+                warn!("Ignoring RTC saved IP with invalid header");
+            }
+            None
         }
-        return None;
+        Err(SavedIpError::BadLength) => {
+            warn!("Ignoring RTC saved IP with invalid length");
+            None
+        }
+        Err(SavedIpError::BadChecksum) => {
+            warn!("Ignoring RTC saved IP with bad checksum");
+            None
+        }
+        Err(SavedIpError::InvalidUtf8) => {
+            warn!("Ignoring non-UTF-8 RTC saved IP");
+            None
+        }
+        Err(SavedIpError::InvalidIp) => {
+            warn!("Ignoring invalid RTC saved IP");
+            None
+        }
+        Err(SavedIpError::TooLong) => {
+            warn!("Ignoring RTC saved IP with invalid length");
+            None
+        }
     }
-
-    let len = load_byte(SAVED_IP_LEN_IDX) as usize;
-    if len == 0 || len >= SAVED_IP_LEN {
-        warn!("Ignoring RTC saved IP with invalid length");
-        return None;
-    }
-
-    for (i, dst) in buf.iter_mut().enumerate().take(len) {
-        *dst = load_byte(SAVED_IP_DATA_IDX + i);
-    }
-    if crc8(&buf[..len]) != load_byte(SAVED_IP_CRC_IDX) {
-        warn!("Ignoring RTC saved IP with bad checksum");
-        return None;
-    }
-
-    let text = core::str::from_utf8(&buf[..len]).ok()?;
-    if !public_ip::is_valid_ip(text) {
-        warn!("Ignoring invalid RTC saved IP");
-        return None;
-    }
-    Some(text)
 }
 
 fn save_ip(ip: &str) {
-    let bytes = ip.as_bytes();
-    if bytes.len() >= SAVED_IP_LEN {
-        error!("IP address too long to persist; not saving");
+    let mut record = [0u8; SAVED_IP_RECORD_LEN];
+    if let Err(e) = encode_saved_ip(ip, &mut record) {
+        match e {
+            SavedIpError::TooLong => error!("IP address too long to persist; not saving"),
+            _ => error!("Invalid IP address; not saving"),
+        }
         return;
     }
 
     // Invalidate first, then write payload/length/checksum, then magic last.
     SAVED_PUBLIC_IP[SAVED_IP_MAGIC_IDX].store(0, Ordering::Relaxed);
-    for (i, slot) in SAVED_PUBLIC_IP.iter().skip(SAVED_IP_DATA_IDX).enumerate() {
-        slot.store(bytes.get(i).copied().unwrap_or(0), Ordering::Relaxed);
+    for (slot, byte) in SAVED_PUBLIC_IP.iter().skip(1).zip(record.iter().skip(1)) {
+        slot.store(*byte, Ordering::Relaxed);
     }
-    SAVED_PUBLIC_IP[SAVED_IP_LEN_IDX].store(bytes.len() as u8, Ordering::Relaxed);
-    SAVED_PUBLIC_IP[SAVED_IP_CRC_IDX].store(crc8(bytes), Ordering::Relaxed);
     SAVED_PUBLIC_IP[SAVED_IP_MAGIC_IDX].store(SAVED_IP_MAGIC, Ordering::Relaxed);
 }
 
@@ -282,6 +274,7 @@ static IP_TCP_STATE: ConstStaticCell<IpPublicTcpState> =
 
 /// Persist the IP to the microSD card if the card was initialized. Failures
 /// are logged but do not prevent RTC persistence or deep sleep.
+#[cfg(feature = "sd-card")]
 async fn save_ip_to_sd(sd_card: &mut Option<sd_ip::SdCard>, ip: &str) {
     let Some(card) = sd_card.as_mut() else {
         return;
@@ -302,15 +295,16 @@ async fn save_ip_to_sd(sd_card: &mut Option<sd_ip::SdCard>, ip: &str) {
 async fn report_ip(
     stack: embassy_net::Stack<'static>,
     lpwr: &'static mut LowPower<'static>,
-    sdhost: SDHOST<'static>,
-    sd_clk: GPIO14<'static>,
-    sd_cmd: GPIO15<'static>,
-    sd_data0: GPIO2<'static>,
+    #[cfg(feature = "sd-card")] sdhost: SDHOST<'static>,
+    #[cfg(feature = "sd-card")] sd_clk: GPIO14<'static>,
+    #[cfg(feature = "sd-card")] sd_cmd: GPIO15<'static>,
+    #[cfg(feature = "sd-card")] sd_data0: GPIO2<'static>,
 ) {
-    alloc::boxed::Box::pin(report_ip_inner(
-        stack, lpwr, sdhost, sd_clk, sd_cmd, sd_data0,
-    ))
-    .await;
+    #[cfg(feature = "sd-card")]
+    let inner = report_ip_inner(stack, lpwr, sdhost, sd_clk, sd_cmd, sd_data0);
+    #[cfg(not(feature = "sd-card"))]
+    let inner = report_ip_inner(stack, lpwr);
+    alloc::boxed::Box::pin(inner).await;
 }
 
 #[allow(
@@ -320,17 +314,18 @@ async fn report_ip(
 async fn report_ip_inner(
     stack: embassy_net::Stack<'static>,
     lpwr: &'static mut LowPower<'static>,
-    sdhost: SDHOST<'static>,
-    sd_clk: GPIO14<'static>,
-    sd_cmd: GPIO15<'static>,
-    sd_data0: GPIO2<'static>,
+    #[cfg(feature = "sd-card")] sdhost: SDHOST<'static>,
+    #[cfg(feature = "sd-card")] sd_clk: GPIO14<'static>,
+    #[cfg(feature = "sd-card")] sd_cmd: GPIO15<'static>,
+    #[cfg(feature = "sd-card")] sd_data0: GPIO2<'static>,
 ) {
     let ip_tcp_state = IP_TCP_STATE.take();
     let mut tls_buffers = TlsBuffers::take();
 
-    // The microSD card is optional. Skip it entirely when disabled at build
-    // time, and if it is missing or fails, fall back to the RTC-persisted IP.
-    let mut sd_card = if config::SD_CARD_ENABLED {
+    // The microSD card is optional and only compiled in with the `sd-card`
+    // feature. If it is missing or fails, fall back to the RTC-persisted IP.
+    #[cfg(feature = "sd-card")]
+    let mut sd_card = {
         info!("Initializing microSD card...");
         match SdHostController::new(sdhost, SdConfig::default()) {
             Ok(controller) => {
@@ -343,13 +338,11 @@ async fn report_ip_inner(
                 None
             }
         }
-    } else {
-        info!("microSD support disabled; using RTC memory only");
-        None
     };
 
     // The card is the source of truth across power cycles; RTC memory is the
     // fallback when it is absent or unreadable.
+    #[cfg(feature = "sd-card")]
     let sd_saved = match sd_card.as_mut() {
         Some(card) => match with_timeout(sd_ip::SD_TIMEOUT, sd_ip::read_ip(card)).await {
             Ok(ip) => ip,
@@ -389,7 +382,10 @@ async fn report_ip_inner(
     let mut saved_buf = [0u8; SAVED_IP_LEN];
     let rtc_saved = load_saved_ip(&mut saved_buf);
     let rtc_matches = rtc_saved == Some(ip.as_str());
+    #[cfg(feature = "sd-card")]
     let sd_matches = sd_saved.as_deref() == Some(ip.as_str());
+    #[cfg(not(feature = "sd-card"))]
+    let sd_matches = false;
 
     // If either store already knows this IP, suppress the notification. This
     // also prevents duplicate alerts when one store failed to update on an
@@ -398,6 +394,7 @@ async fn report_ip_inner(
         if rtc_saved != Some(ip.as_str()) {
             info!("RTC IP out of date; updating from microSD/current IP");
         }
+        #[cfg(feature = "sd-card")]
         if sd_saved.as_deref() != Some(ip.as_str()) {
             info!("microSD IP out of date; updating to current IP");
         }
@@ -407,10 +404,12 @@ async fn report_ip_inner(
         if !rtc_matches {
             save_ip(&ip);
         }
+        #[cfg(feature = "sd-card")]
         if !sd_matches && sd_card.is_some() {
             save_ip_to_sd(&mut sd_card, &ip).await;
         }
     } else {
+        #[cfg(feature = "sd-card")]
         let previous = match (sd_saved.as_deref(), rtc_saved) {
             (Some(sd), Some(rtc)) if sd != rtc => {
                 warn!("microSD IP {sd} differs from RTC IP {rtc}; using microSD");
@@ -419,6 +418,8 @@ async fn report_ip_inner(
             (Some(sd), _) => Some(sd),
             (None, rtc) => rtc,
         };
+        #[cfg(not(feature = "sd-card"))]
+        let previous = rtc_saved;
         let message = match previous {
             Some(old) => format!("ESP32 public IP changed: {old} -> {ip}"),
             None => format!("ESP32 powered on. Public IP: {ip}"),
@@ -445,6 +446,7 @@ async fn report_ip_inner(
 
         if sent {
             save_ip(&ip);
+            #[cfg(feature = "sd-card")]
             save_ip_to_sd(&mut sd_card, &ip).await;
             info!("Public IP reported to Telegram");
         } else {

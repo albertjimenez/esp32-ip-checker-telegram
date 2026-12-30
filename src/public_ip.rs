@@ -1,7 +1,6 @@
 //! Fetch the router's public IP address from an HTTPS service.
 
 use alloc::string::String;
-use core::net::IpAddr;
 use embassy_net::{
     Stack,
     dns::DnsSocket,
@@ -109,7 +108,4 @@ async fn fetch_inner(
     Ok(String::from(text))
 }
 
-/// Validate that `text` is a syntactically valid IPv4 or IPv6 address.
-pub fn is_valid_ip(text: &str) -> bool {
-    text.parse::<IpAddr>().is_ok()
-}
+pub use telegram_esp32_core::is_valid_ip;

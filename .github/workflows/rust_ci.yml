@@ -26,6 +26,8 @@ jobs:
         action:
           - command: build
             args: --release
+          - command: build
+            args: --release --features sd-card
           - command: fmt
             args: --all -- --check
           - command: clippy
@@ -49,3 +51,45 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Run command
         run: cargo ${{ matrix.action.command }} ${{ matrix.action.args }}
+      - name: Verify default build excludes sd-card code
+        if: matrix.action.command == 'build' && matrix.action.args == '--release'
+        run: ./scripts/check-default-build.sh
+      - name: Check pinned certificates
+        if: matrix.action.command == 'fmt'
+        run: ./scripts/check-certs.sh
+
+  host-tests:
+    name: Host Logic Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Setup Rust
+        uses: esp-rs/xtensa-toolchain@v1.5
+        with:
+          default: true
+          buildtargets: esp32
+          ldproxy: false
+      - name: Enable caching
+        uses: Swatinem/rust-cache@v2
+      - name: Run host tests
+        run: ./scripts/test-core.sh
+
+  cargo-deny:
+    name: Supply Chain Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+      - name: Setup Rust
+        uses: esp-rs/xtensa-toolchain@v1.5
+        with:
+          default: true
+          buildtargets: esp32
+          ldproxy: false
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Run cargo-deny
+        run: cargo deny check

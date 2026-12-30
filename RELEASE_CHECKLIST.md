@@ -62,7 +62,7 @@ real credentials, or physical hardware and must be completed before publishing.
 - [ ] Public IP change sends exactly one changed-IP message.
 - [ ] microSD card present: `PUBLICIP.TXT` is created/read correctly after deep sleep and cold boot.
 - [ ] microSD card absent, unreadable, full, or non-FAT: firmware falls back to RTC and keeps working.
-- [ ] SD-disabled build (`SD_CARD_ENABLED=false`) works with RTC only.
+- [ ] Default build (without `--features sd-card`) works with RTC only and contains no SD code/dependencies.
 - [ ] Wi-Fi/DHCP timeout, IP-service outage, and Telegram outage do not hang the device indefinitely.
 - [ ] Power loss during a report/write recovers safely.
 - [ ] Measure deep-sleep current and confirm the configured `WAKE_INTERVAL_SECS`.

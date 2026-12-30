@@ -46,6 +46,10 @@ use telegram_esp32::{
     public_ip::{self, TcpState as IpPublicTcpState},
     telegram::{TelegramClient, TlsBuffers},
 };
+use telegram_esp32_core::{
+    SAVED_IP_LEN, SAVED_IP_MAGIC, SAVED_IP_MAGIC_IDX, SAVED_IP_RECORD_LEN, SavedIpError,
+    decode_saved_ip, encode_saved_ip,
+};
 
 #[panic_handler]
 fn panic(panic_info: &core::panic::PanicInfo) -> ! {
@@ -196,86 +200,67 @@ fn deep_sleep_config() -> RtcSleepConfig {
 /// Last public IP reported to Telegram. Lives in RTC fast memory so it survives
 /// deep sleep; it is zeroed on a cold boot.
 ///
-/// Record layout: `[magic, len, crc8, data; SAVED_IP_LEN]`. `magic` is cleared
-/// before the data is updated and written last, and `crc8` is validated on
-/// load, so a power loss mid-write cannot leave a trusted torn value.
-const SAVED_IP_LEN: usize = 64;
-const SAVED_IP_MAGIC: u8 = 0xA5;
-const SAVED_IP_MAGIC_IDX: usize = 0;
-const SAVED_IP_LEN_IDX: usize = 1;
-const SAVED_IP_CRC_IDX: usize = 2;
-const SAVED_IP_DATA_IDX: usize = 3;
-const SAVED_IP_RECORD_LEN: usize = SAVED_IP_DATA_IDX + SAVED_IP_LEN;
+/// `magic` is cleared before the data is updated and written last, and `crc8`
+/// is validated on load, so a power loss mid-write cannot leave a trusted torn
+/// value. Record encoding/decoding is tested in `telegram-esp32-core`.
 #[esp_hal::ram(unstable(rtc_fast, persistent))]
 static SAVED_PUBLIC_IP: [AtomicU8; SAVED_IP_RECORD_LEN] =
     [const { AtomicU8::new(0) }; SAVED_IP_RECORD_LEN];
 
-fn crc8(bytes: &[u8]) -> u8 {
-    let mut crc = 0u8;
-    for &byte in bytes {
-        crc ^= byte;
-        for _ in 0..8 {
-            crc = if crc & 0x80 != 0 {
-                (crc << 1) ^ 0x07
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
-
-fn load_byte(index: usize) -> u8 {
-    SAVED_PUBLIC_IP[index].load(Ordering::Relaxed)
-}
-
 /// Copies the persisted IP into `buf`; returns `None` on a cold boot (empty),
 /// invalid data, or a failed integrity check.
 fn load_saved_ip(buf: &mut [u8; SAVED_IP_LEN]) -> Option<&str> {
-    let magic = load_byte(SAVED_IP_MAGIC_IDX);
-    if magic != SAVED_IP_MAGIC {
-        if magic != 0 {
-            warn!("Ignoring RTC saved IP with invalid header");
+    let mut record = [0u8; SAVED_IP_RECORD_LEN];
+    for (dst, slot) in record.iter_mut().zip(SAVED_PUBLIC_IP.iter()) {
+        *dst = slot.load(Ordering::Relaxed);
+    }
+
+    match decode_saved_ip(&record, buf) {
+        Ok(text) => Some(text),
+        Err(SavedIpError::BadHeader) => {
+            if record[SAVED_IP_MAGIC_IDX] != 0 {
+                warn!("Ignoring RTC saved IP with invalid header");
+            }
+            None
         }
-        return None;
+        Err(SavedIpError::BadLength) => {
+            warn!("Ignoring RTC saved IP with invalid length");
+            None
+        }
+        Err(SavedIpError::BadChecksum) => {
+            warn!("Ignoring RTC saved IP with bad checksum");
+            None
+        }
+        Err(SavedIpError::InvalidUtf8) => {
+            warn!("Ignoring non-UTF-8 RTC saved IP");
+            None
+        }
+        Err(SavedIpError::InvalidIp) => {
+            warn!("Ignoring invalid RTC saved IP");
+            None
+        }
+        Err(SavedIpError::TooLong) => {
+            warn!("Ignoring RTC saved IP with invalid length");
+            None
+        }
     }
-
-    let len = load_byte(SAVED_IP_LEN_IDX) as usize;
-    if len == 0 || len >= SAVED_IP_LEN {
-        warn!("Ignoring RTC saved IP with invalid length");
-        return None;
-    }
-
-    for (i, dst) in buf.iter_mut().enumerate().take(len) {
-        *dst = load_byte(SAVED_IP_DATA_IDX + i);
-    }
-    if crc8(&buf[..len]) != load_byte(SAVED_IP_CRC_IDX) {
-        warn!("Ignoring RTC saved IP with bad checksum");
-        return None;
-    }
-
-    let text = core::str::from_utf8(&buf[..len]).ok()?;
-    if !public_ip::is_valid_ip(text) {
-        warn!("Ignoring invalid RTC saved IP");
-        return None;
-    }
-    Some(text)
 }
 
 fn save_ip(ip: &str) {
-    let bytes = ip.as_bytes();
-    if bytes.len() >= SAVED_IP_LEN {
-        error!("IP address too long to persist; not saving");
+    let mut record = [0u8; SAVED_IP_RECORD_LEN];
+    if let Err(e) = encode_saved_ip(ip, &mut record) {
+        match e {
+            SavedIpError::TooLong => error!("IP address too long to persist; not saving"),
+            _ => error!("Invalid IP address; not saving"),
+        }
         return;
     }
 
     // Invalidate first, then write payload/length/checksum, then magic last.
     SAVED_PUBLIC_IP[SAVED_IP_MAGIC_IDX].store(0, Ordering::Relaxed);
-    for (i, slot) in SAVED_PUBLIC_IP.iter().skip(SAVED_IP_DATA_IDX).enumerate() {
-        slot.store(bytes.get(i).copied().unwrap_or(0), Ordering::Relaxed);
+    for (slot, byte) in SAVED_PUBLIC_IP.iter().skip(1).zip(record.iter().skip(1)) {
+        slot.store(*byte, Ordering::Relaxed);
     }
-    SAVED_PUBLIC_IP[SAVED_IP_LEN_IDX].store(bytes.len() as u8, Ordering::Relaxed);
-    SAVED_PUBLIC_IP[SAVED_IP_CRC_IDX].store(crc8(bytes), Ordering::Relaxed);
     SAVED_PUBLIC_IP[SAVED_IP_MAGIC_IDX].store(SAVED_IP_MAGIC, Ordering::Relaxed);
 }
 

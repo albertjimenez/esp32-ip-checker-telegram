@@ -32,11 +32,39 @@ BotFather and change the Wi-Fi password, then rebuild and reflash.
 - `embedded-tls` is used without a wall clock, so certificate validity dates
   are not checked at runtime (the firmware has no RTC/SNTP time source). The
   pinned root CAs still authenticate the server chain and hostname.
-- **Rotation plan:** monitor the expiry dates above and the server certificate
-  chains. Before a root expires or a chain changes, fetch the new root from the
-  provider's official repository, replace the corresponding DER file, rebuild,
-  and reflash over USB serial. Keep this procedure in release notes; a future
-  firmware version may add an RTC/SNTP clock and OTA updates.
+
+Pinned fingerprints and hosts are recorded in `certs/pins.tsv`:
+
+| File | Subject | SHA-256 fingerprint | Host |
+| --- | --- | --- | --- |
+| `certs/root.der` | Go Daddy Root Certificate Authority - G2 | `45:14:0B:32:47:EB:9C:C8:C5:B4:F0:D7:B5:30:91:F7:32:92:08:9E:6E:5A:63:E2:74:9D:D3:AC:A9:19:8E:DA` | `api.telegram.org` |
+| `certs/globalsign_root_ca.der` | GlobalSign Root CA | `EB:D4:10:40:E4:BB:3E:C7:42:C9:E3:81:D3:1E:F2:A4:1A:48:B6:68:5C:96:E7:CE:F3:C1:DF:6C:D4:33:1C:99` | `api.ipify.org` |
+
+### Verification and monitoring
+
+Run `./scripts/check-certs.sh` locally or in CI to verify that each DER file
+parses, matches its pinned subject and fingerprint, and does not expire within
+90 days. Add `--live` to also verify the live `api.ipify.org` and
+`api.telegram.org` chains against the pinned roots. CI runs the local check on
+every PR, and `.github/workflows/cert_expiry.yml` runs the live check weekly.
+
+### Root rotation procedure
+
+Do this before a pinned root expires, or as soon as `check-certs.sh --live`
+reports that a server chain no longer verifies:
+
+1. Fetch the replacement root from the provider's official repository
+   (GlobalSign for `api.ipify.org`/GTS, GoDaddy for `api.telegram.org`).
+2. Convert it to DER and verify the subject and SHA-256 fingerprint out of
+   band against the provider's published root certificate page:
+   `openssl x509 -in new-root.pem -outform DER -out certs/<name>.der` then
+   `openssl x509 -inform DER -in certs/<name>.der -noout -subject -fingerprint -sha256`.
+3. Replace the DER file and update the expected fingerprint/subject in
+   `certs/pins.tsv` and this table.
+4. Run `./scripts/check-certs.sh --live`.
+5. Rebuild (`cargo build --release`, adding `--features sd-card` if using SD)
+   and reflash over USB serial; there is no OTA path in v1.0.0.
+6. Note the rotation in `RELEASE_NOTES.md`.
 
 ## OTA and rollback
 

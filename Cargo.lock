@@ -2461,7 +2461,12 @@ dependencies = [
  "reqwless",
  "sdio",
  "static_cell",
+ "telegram-esp32-core",
 ]
+
+[[package]]
+name = "telegram-esp32-core"
+version = "1.0.0"
 
 [[package]]
 name = "termcolor"

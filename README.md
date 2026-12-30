@@ -121,6 +121,8 @@ If flashing fails, put the board in bootloader mode and check the serial port
 - `src/public_ip.rs` – public IP lookup via HTTPS `api.ipify.org`.
 - `src/sd_ip.rs` – microSD card initialization and IP file read/write (only compiled with the `sd-card` feature).
 - `src/config.rs` – compile-time credentials, SD file name, and wake interval from environment variables.
+- `crates/core` – pure host-testable logic (IP validation, RTC saved-IP record, config parsing).
+- `scripts/` – certificate checks, default-build feature check, and host test runner.
 - `certs/root.der` – GoDaddy Root CA G2 (DER), used to verify `api.telegram.org`.
 - `certs/globalsign_root_ca.der` – GlobalSign Root CA (DER), used to verify
   `api.ipify.org`.

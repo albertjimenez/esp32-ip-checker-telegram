@@ -1,0 +1,9 @@
+[package]
+edition      = "2024"
+license-file = "../../LICENSE"
+name         = "telegram-esp32-core"
+publish      = false
+version      = "1.0.0"
+
+[lib]
+test = true
